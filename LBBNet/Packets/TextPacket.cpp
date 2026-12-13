@@ -16,6 +16,10 @@ void sendJoinMessage(int sock, sockaddr_in clientAddr, ClientState& state, const
     writeString(packet, "%multiplayer.player.joined"); // message (translation key)
     writeVarInt(packet, 1); // parameters: array count = 1
     writeString(packet, playerName);
+    // NEW in protocol 2259 (dev note r26u7 / ADO:1706167): the translate/popup/jukebox-popup body gained a
+    // trailing "Queue?" bool right after the parameter list. Missing it shifts every following string and the
+    // 1.26.70 client kills the connection with "invalid string ... packetId: 9".
+    writeBool(packet, false); // queue? (only matters for jukebox popups)
 
     writeString(packet, ""); // xuid
     writeString(packet, ""); // platform_chat_id

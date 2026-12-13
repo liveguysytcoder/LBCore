@@ -1,6 +1,8 @@
 #include "InventoryContentPacket.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
+#include "ItemStackIO.h"
+#include <cstdlib>
 #include <iostream>
 
 using namespace std;
@@ -38,7 +40,16 @@ void sendInventoryContent(int sock, sockaddr_in clientAddr, ClientState& state, 
     writeVarInt(packet, (uint32_t)windowId); // window_id (WindowIDVarint)
     const uint32_t slots = slotCountFor(windowId);
     writeVarInt(packet, slots);              // content: one entry per slot (all empty)
-    for (uint32_t i = 0; i < slots; i++) appendEmptyItem(packet);
+    // Real server-side contents for the player's own containers (so a re-sent
+    // InventoryContent never wipes what the player is carrying); everything else is empty.
+    for (uint32_t i = 0; i < slots; i++) {
+        const ClientState::ItemStackSlot* item = nullptr;
+        if (windowId == InventoryWindowId::Inventory && i < state.mainInventory.size()) item = &state.mainInventory[i];
+        else if (windowId == InventoryWindowId::Armor && i < state.armorItems.size())   item = &state.armorItems[i];
+        else if (windowId == InventoryWindowId::OffHand && i == 0)                       item = &state.offhandItem;
+        if (item && item->count > 0) writeStackDescriptor(packet, *item);
+        else appendEmptyItem(packet);
+    }
 
     // FIXED (confirmed against real protocol.json for 1.26.40): container_id
     // "Container" (FullContainerName: a container_id byte + an optional
@@ -70,4 +81,23 @@ void sendInventoryContent(int sock, sockaddr_in clientAddr, ClientState& state, 
     appendEmptyItem(packet);  // storage_item: no item
     queueGamePacket(state, packet);
     cout << "[Bedrock] Sent InventoryContent(window=" << windowId << ")\n";
+}
+
+// InventorySlot (50), protocol 2259: Container Id u8, Slot varuint32, Full Container Name [optional],
+// Storage Item [optional], Item. Each optional starts with a presence byte; both are absent here.
+// LB_INVENTORY_SLOT_PACKET=off stops sending it.
+void sendInventorySlot(int sock, sockaddr_in clientAddr, ClientState& state, int32_t windowId, uint32_t slot,
+                       const ClientState::ItemStackSlot& item) {
+    static const bool off = [] { const char* e = getenv("LB_INVENTORY_SLOT_PACKET"); return e && string(e) == "off"; }();
+    if (off) return;
+    vector<uint8_t> packet;
+    writeVarInt(packet, 50);                 // packet id: InventorySlot
+    writeUByte(packet, (uint8_t)windowId);
+    writeVarInt(packet, slot);
+    writeBool(packet, false);                // Full Container Name: absent
+    writeBool(packet, false);                // Storage Item: absent
+    if (item.count > 0) writeStackDescriptor(packet, item);
+    else appendEmptyItem(packet);
+    queueGamePacket(state, packet);
+    flushGamePackets(sock, clientAddr, state);
 }

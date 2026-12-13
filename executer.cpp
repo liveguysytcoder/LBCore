@@ -1,3 +1,7 @@
+#include "LBBNet/World/WorldEdits.h"
+#include "LBBNet/World/Gravity.h"
+#include "LBBNet/Server/Permissions.h"
+#include "LBBNet/Server/PlayerData.h"
 #include <iostream>
 #include "LBNet/Server/ServerManager.h"
 #include "LBBNet/Server/ServerManager.h"
@@ -6,8 +10,11 @@
 #include "LBBNet/World/RealChunkKeys.h"
 #include "Logging/Logger.h"
 #include "Config/Config.h"
+#include "LBNet/Platform.h"
 
 int main() {
+    platformInit(); // Winsock + UTF-8 console on Windows; does nothing elsewhere
+
     // Must run before anything else prints — it takes over std::cout so
     // every line from here on is also written to lbcore.log.txt (which is
     // truncated first, so it only ever holds this run's output).
@@ -61,7 +68,7 @@ int main() {
     // if worlds/<levelName>/ doesn't already exist; otherwise opens what's
     // already there instead of touching it. See LBBNet/World/WorldStorage.h
     // for exactly what "opens what's already there" does and doesn't cover
-    // for a real/downloaded vanilla map. makeDirectory() creates "worlds/"
+    // for a real/downloaded vanilla map. makeDirs() creates "worlds/"
     // itself too if this is a genuinely first run. Must run before
     // LBBStart(), since chunk sends (LevelChunkPacket.cpp) read/write
     // through this from the moment the first client spawns. This opens
@@ -69,8 +76,16 @@ int main() {
     // must run after the diagnostic scan above, never before.
     openOrCreateWorld(worldPath, getConfig().levelName,
                        /*spawnX=*/0, /*spawnY=*/4, /*spawnZ=*/0);
+    loadBlockEdits(worldPath); // restore placed/broken blocks from worlds/<level>/block_edits.bin
+    settleLooseGravityBlocksNow(); // saved sand/gravel/... floating in mid-air drops to the ground
+
+    // Who is an operator (permissions.json + `operators=`), and where players' inventories
+    // are saved (worlds/<level>/players/). Both must be ready before the first login.
+    perm::load();
+    initPlayerData(worldPath);
 
     LBBStart();
     LBStart();
+    platformShutdown();
     return 0;
 }

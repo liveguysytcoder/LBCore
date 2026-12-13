@@ -1,0 +1,87 @@
+name: Android aarch64 (NDK cross-compile, experimental)
+
+# Builds LBCore for arm64-v8a with the Android NDK (API 24, static libc++) and uploads it.
+# Nothing here RUNS the binary: a bionic binary cannot run on the x86-64 Linux runner.
+# It is therefore not proven to start inside Termux. Termux users should build it themselves
+# (docs/ANDROID.md); this artifact is for people who want to try it.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_API: "24"
+  OPENSSL_TAG: openssl-3.0.15
+
+jobs:
+  android-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Locate the NDK preinstalled on the runner
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}"
+          test -d "$NDK" || { echo "NDK not found on this runner"; exit 1; }
+          echo "NDK=$NDK" >> "$GITHUB_ENV"
+          echo "NDK: $NDK"
+          cat "$NDK/source.properties" | head -3
+
+      - name: Cross-build OpenSSL 3 (static) for android-arm64
+        run: |
+          set -eux
+          export ANDROID_NDK_ROOT="$NDK"
+          export PATH="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          git clone --depth 1 --branch "$OPENSSL_TAG" https://github.com/openssl/openssl.git "$RUNNER_TEMP/openssl-src"
+          cd "$RUNNER_TEMP/openssl-src"
+          ./Configure android-arm64 -D__ANDROID_API__="$ANDROID_API" \
+            no-shared no-tests no-docs no-apps \
+            --prefix="$RUNNER_TEMP/openssl-android" --libdir=lib
+          make -j"$(nproc)" build_libs
+          make install_dev
+          ls "$RUNNER_TEMP/openssl-android/lib"
+
+      - name: Configure
+        run: |
+          set -eux
+          cmake -S . -B build-android \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="android-$ANDROID_API" \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_FIND_ROOT_PATH="$RUNNER_TEMP/openssl-android" \
+            -DOPENSSL_ROOT_DIR="$RUNNER_TEMP/openssl-android" \
+            -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DLBCORE_BUILD_TESTS=OFF
+
+      - name: Build
+        run: cmake --build build-android -j"$(nproc)"
+
+      - name: Check the binary (it is not run)
+        run: |
+          set -eux
+          BIN=build-android/LBCore
+          file "$BIN"
+          file "$BIN" | grep -q "ARM aarch64"
+          READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" -d "$BIN" | grep NEEDED | tee needed.txt
+          # Only libraries every Android device has. A libc++_shared.so / libssl.so / libcrypto.so
+          # here would mean it cannot start outside the build machine.
+          if grep -Ev 'lib(c|m|dl|z|log)\.so' needed.txt; then
+            echo "unexpected shared library dependency"; exit 1
+          fi
+          mkdir -p dist
+          cp "$BIN" dist/LBCore-android-arm64
+          sha256sum dist/LBCore-android-arm64 | tee dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: LBCore-android-arm64
+          path: dist/
+          if-no-files-found: error

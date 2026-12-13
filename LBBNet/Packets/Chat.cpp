@@ -1,10 +1,12 @@
 #include "Chat.h"
+#include "../Server/Commands.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
 #include "../../LBNet/Server/Server.h"
 #include "../../Config/Config.h"
 #include <chrono>
 #include <cstdio>
+#include <stdexcept>
 #include <iostream>
 #include <utility>
 
@@ -47,52 +49,43 @@ struct OutMsg {
     vector<string> params;
 };
 
+// CommandOutputPacket, protocol 2259 (docs: CommandOutputPacket). The two enum-like strings must use the
+// documented spellings EXACTLY ("Player", "AllOutput") -- a lower-case "alloutput" is an invalid string and the
+// client disconnects with PacketViolationWarning / "invalid string". 2259 also added a per-message optional
+// Raw Message after Parameters.
 void sendCommandOutput(int sock, sockaddr_in addr, ClientState& to,
                        const string& originStr, const uint8_t uuid[16],
                        const string& requestId, int64_t playerUniqueId,
                        const vector<OutMsg>& msgs, uint32_t successCount) {
+    string origin = originStr;
+    if (origin.empty() || origin == "player" || origin == "Player") origin = "Player";
+    else if (origin == "devconsole" || origin == "dev_console") origin = "DevConsole";
+    else if (origin == "test") origin = "Test";
+    else if (origin == "automationplayer" || origin == "automation_player") origin = "AutomationPlayer";
+
     vector<uint8_t> p;
     writeVarInt(p, 79);                       // CommandOutput
-    writeString(p, originStr);                // origin type (string in 2193)
-    p.insert(p.end(), uuid, uuid + 16);       // origin UUID (echoed as received)
+    writeString(p, origin);                   // origin type (string enum)
+    p.insert(p.end(), uuid, uuid + 16);       // origin UUID: MSB u64 + LSB u64, echoed as received
     writeString(p, requestId);                // request id
-    writeInt64(p, playerUniqueId);            // player unique id (always present)
-    writeString(p, "alloutput");              // output type (string in 2193)
+    writeInt64(p, playerUniqueId);            // player id
+    writeString(p, "AllOutput");              // output type (string enum: None/LastOutput/Silent/AllOutput/DataSet)
     writeUInt(p, successCount);               // success count (fixed u32)
     writeVarInt(p, (uint32_t)msgs.size());    // output messages
     for (const auto& m : msgs) {
-        writeString(p, m.text);
+        writeString(p, m.text);               // message id (shown as-is when it is not a translation key)
         writeBool(p, m.success);
         writeVarInt(p, (uint32_t)m.params.size());
         for (const auto& s : m.params) writeString(p, s);
+        writeBool(p, false);                  // Raw Message: absent (NEW in 2259)
     }
-    writeBool(p, false);                      // data set: absent
+    writeBool(p, false);                      // Data Set: absent
     queueGamePacket(to, p);
     flushGamePackets(sock, addr, to);
 }
 
-string lowerFirstToken(const string& line, size_t& endPos) {
-    size_t i = 0;
-    while (i < line.size() && (line[i] == ' ' || line[i] == '/')) i++;
-    size_t j = i;
-    while (j < line.size() && line[j] != ' ') j++;
-    endPos = j;
-    string t = line.substr(i, j - i);
-    for (auto& ch : t) if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
-    return t;
-}
 
 } // namespace
-
-const vector<BuiltinCommand>& getBuiltinCommands() {
-    static const vector<BuiltinCommand> cmds = {
-        {"help",    "Lists the available commands"},
-        {"list",    "Lists the players currently online"},
-        {"pos",     "Shows your current coordinates"},
-        {"version", "Shows the server version"},
-    };
-    return cmds;
-}
 
 void handleText(int sock, sockaddr_in clientAddr, ClientState& state,
                 const vector<uint8_t>& data, size_t& offset) {
@@ -166,34 +159,17 @@ void handleCommandRequest(int sock, sockaddr_in clientAddr, ClientState& state,
     (void)readString(data, offset);               // version
     if (!state.spawned) return;
 
-    size_t end = 0;
-    string name = lowerFirstToken(line, end);
     cout << "[Command] " << state.displayName << " ran: " << line << "\n";
 
+    // The command engine (Commands.cpp) checks permissions, resolves @a/@s/@e/@p/@r and
+    // player names, and does the actual work. A command the player may not use gets the
+    // same "unknown command" reply as in vanilla.
+    CmdSender sender;
+    sender.player = &state;
+    CmdResult result = runCommand(sender, line);
+
     vector<OutMsg> out;
-    uint32_t ok = 1;
-    if (name == "help") {
-        out.push_back({"Available commands:", true, {}});
-        for (const auto& c : getBuiltinCommands())
-            out.push_back({string("/") + c.name + " - " + c.description, true, {}});
-    } else if (name == "list") {
-        vector<string> names;
-        forEachClient([&](ClientState& c) { if (c.spawned) names.push_back(c.displayName); });
-        string joined;
-        for (size_t i = 0; i < names.size(); i++) joined += (i ? ", " : "") + names[i];
-        out.push_back({"There are " + to_string(names.size()) + "/" +
-                       to_string(getConfig().maxPlayers) + " players online:", true, {}});
-        out.push_back({joined, true, {}});
-    } else if (name == "pos") {
-        char buf[96];
-        snprintf(buf, sizeof(buf), "Position: %.1f, %.1f, %.1f", state.posX, state.posY - 1.62f, state.posZ);
-        out.push_back({buf, true, {}});
-    } else if (name == "version") {
-        out.push_back({"LBCore for Minecraft Bedrock " + getConfig().versionName +
-                       " (protocol " + to_string(getConfig().protocolVersion) + ")", true, {}});
-    } else {
-        ok = 0;
-        out.push_back({"commands.generic.unknown", false, {name}});
-    }
+    for (const CmdMessage& m : result.messages) out.push_back({m.text, m.success, m.params});
+    uint32_t ok = result.successCount;
     sendCommandOutput(sock, clientAddr, state, originStr, uuid, requestId, playerUid, out, ok);
 }

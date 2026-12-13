@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The repository must have a LICENSE file
+        run: test -f LICENSE || { echo "::error::Add a LICENSE file to the repository root, then tag again."; exit 1; }
+
+  package:
+    name: ${{ matrix.platform }}
+    needs: check
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, os: ubuntu-22.04 }
+          - { platform: linux-aarch64, os: ubuntu-22.04-arm }
+          - { platform: windows-x64, os: windows-latest }
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies (apt)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git curl libssl-dev zlib1g-dev
+
+      - name: Prepare caches
+        id: prep
+        shell: bash
+        run: |
+          mkdir -p .vcpkg-cache
+          echo "image=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fetched sources
+        id: deps-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/ci_fetch_deps.sh') }}
+
+      - name: Fetch sources
+        shell: bash
+        run: bash scripts/ci_fetch_deps.sh leveldb ${{ runner.os == 'Linux' && 'libdatachannel' || '' }}
+
+      - name: Save fetched sources
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ steps.prep.outputs.image }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-
+
+      - name: Configure
+        shell: bash
+        run: bash scripts/ci_configure_build.sh configure
+
+      - name: Save vcpkg binary cache
+        if: runner.os == 'Windows' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: Build
+        shell: bash
+        run: bash scripts/ci_configure_build.sh build
+
+      - name: Test (ctest)
+        shell: bash
+        run: ctest --test-dir build -C Release --output-on-failure 2>&1 | tee logs/3-ctest.log
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/smoke_test.sh build/LBCore 2>&1 | tee logs/4-smoke.log
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke_test.ps1 -Exe build\Release\LBCore.exe -Mode Stop 2>&1 | Tee-Object -FilePath logs\4-smoke.log
+          exit $LASTEXITCODE
+
+      - name: Package
+        shell: bash
+        run: bash scripts/release_package.sh "$GITHUB_REF_NAME" "${{ matrix.platform }}" 2>&1 | tee logs/5-package.log
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pkg-${{ matrix.platform }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+      - name: SHOW ERRORS (paste this back)
+        if: failure()
+        shell: bash
+        env:
+          JOB_LABEL: ${{ matrix.platform }}
+        run: bash scripts/ci_show_errors.sh
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: pkg-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes $pre
+          fi

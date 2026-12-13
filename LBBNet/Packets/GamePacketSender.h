@@ -1,25 +1,24 @@
 #pragma once
 #include <vector>
 #include <cstdint>
-#include <sys/socket.h>
-#include <arpa/inet.h>
+#include "../../LBNet/Platform.h"
 #include "../../LBNet/Server/Clients.h"
 
 using namespace std;
 
-// Wraps an already-encoded game packet (gamepacket-header varint + body) in
-// the 0xFE batch marker + varint length, puts that in a reliable-ordered
-// FrameSetPacket, and sends it to the client. This is the same wrapping
-// sendNetworkSettings() in NetworkSettingsPacket.cpp does inline; pulling it
-// out here means every packet sent after NetworkSettings (PlayStatus,
-// ResourcePacksInfo, ...) only has to build its own packet body.
+// Queues one game packet and immediately flushes it as its own batch. Handy
+// for the occasional lone packet; prefer queueGamePacket() + one
+// flushGamePackets() for any group of related packets.
+//
+// (`sock` is a vestigial argument -- NetherNet has no server socket; see
+// LBNet/Server/Server.h. `clientAddr` is the synthesized connection handle.)
 void sendGamePacket(int sock, sockaddr_in clientAddr, ClientState& state,
                      const vector<uint8_t>& packetBody);
 
 // Queues a packet body onto state.pendingBatch without sending anything.
 // Confirmed against gophertunnel's real Conn.WritePacket(), which only ever
 // buffers -- call flushGamePackets() to actually combine everything queued
-// since the last flush into one encrypted batch and send it. Prefer this
+// since the last flush into one compressed batch and send it. Prefer this
 // pairing over sendGamePacket() for any group of packets that logically
 // belong together (StartGame+ItemRegistry, a ResourcePackClientResponse
 // reply, the RequestChunkRadius-triggered spawn burst, ...) -- see the

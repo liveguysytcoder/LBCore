@@ -1,16 +1,64 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.14)
+
+# MSVC only: choose the C runtime with CMAKE_MSVC_RUNTIME_LIBRARY (policy CMP0091, CMake 3.15+).
+# Without it that variable is ignored and everything is built /MD, which does not link against
+# vcpkg's static-CRT triplet (x64-windows-static). The DEFAULT variable also covers the
+# dependencies built from source below, whose own cmake_minimum_required() would reset the policy.
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+
 project(Lbcore LANGUAGES CXX)
+
+# Manual configure on Windows with a "-static" vcpkg triplet and no preset: match the CRT to it.
+if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY AND VCPKG_TARGET_TRIPLET MATCHES "-static$")
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 # Set C++ standard
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# 1. Update Include Directories
-# Added subfolders so executer.cpp can find your .h files easily
+# Release by default (single-config generators only: Makefiles, Ninja).
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+endif()
+
+# ---------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------
+# libdatachannel and leveldb-mcpe are the two dependencies that distributions
+# do not ship. With LBCORE_FETCH_DEPS=ON (default) a missing one is downloaded
+# (git) and built from source, statically, during configure. zlib and
+# OpenSSL 3 always come from the system.
+option(LBCORE_FETCH_DEPS "Download and build leveldb-mcpe / libdatachannel if they are not found" ON)
+option(LBCORE_BUILD_TESTS "Build the CTest unit tests (tools/test_itemstack.cpp)" ON)
+
+# Termux / custom builds: -DLEVELDB_ROOT=/path/to/leveldb-mcpe (a checkout whose
+# build output is in build/ or lib/, or an install prefix). Pointing
+# -DCMAKE_PREFIX_PATH at it works as well.
+set(LEVELDB_ROOT "" CACHE PATH "Prefix or checkout of Mojang's leveldb-mcpe fork (disables fetching it)")
+
+# leveldb-mcpe is fetched from the Amulet-Team fork (Mojang's own repo is gone).
+# It MUST be pinned to one exact 40-character commit hash (see section 7).
+# No default is set on purpose: the hash has to be looked up and checked by a
+# person who can reach GitHub.
+set(LBCORE_LEVELDB_REPO "https://github.com/Amulet-Team/leveldb-mcpe.git" CACHE STRING "leveldb-mcpe git repository")
+set(LBCORE_LEVELDB_COMMIT "4846fc72c7eda860b1bcf6efc58920a9273da928" CACHE STRING "Exact commit hash of the leveldb-mcpe fork to fetch")
+
+# libdatachannel release tag (0.22.3+ is required: earlier ones ignore BUILD_SHARED_LIBS).
+set(LBCORE_LIBDATACHANNEL_REPO "https://github.com/paullouisageneau/libdatachannel.git" CACHE STRING "libdatachannel git repository")
+set(LBCORE_LIBDATACHANNEL_TAG "v0.22.6" CACHE STRING "libdatachannel git tag to fetch")
+
+# ---------------------------------------------------------------------------
+# 1. Include directories
+# ---------------------------------------------------------------------------
 include_directories(
     .
     LBNet
-    LBNet/Packets
+    LBNet/NetherNet
     LBNet/Server
     LBBNet
     LBBNet/Packets
@@ -25,10 +73,10 @@ file(GLOB_RECURSE LBBNET_SOURCES "LBBNet/*.cpp")
 file(GLOB_RECURSE LOGGING_SOURCES "Logging/*.cpp")
 file(GLOB_RECURSE CONFIG_SOURCES "Config/*.cpp")
 
-# 3. Create the final source list including the new executer.cpp
-set(ALL_SOURCES 
-    executer.cpp 
-    ${LBNET_SOURCES} 
+# 3. Create the final source list including executer.cpp
+set(ALL_SOURCES
+    executer.cpp
+    ${LBNET_SOURCES}
     ${LBBNET_SOURCES}
     ${LOGGING_SOURCES}
     ${CONFIG_SOURCES}
@@ -37,73 +85,217 @@ set(ALL_SOURCES
 # 4. Create the single executable
 add_executable(LBCore ${ALL_SOURCES})
 
-# 5. Link zlib (used by LBBNet/Packets/Compression.cpp)
-find_package(ZLIB REQUIRED)
-target_link_libraries(LBCore PRIVATE ZLIB::ZLIB)
+# Warnings stay on for our own code (not for the fetched dependencies).
+function(lbcore_enable_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W3)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra)
+    endif()
+endfunction()
+lbcore_enable_warnings(LBCore)
 
-# 6. Link OpenSSL's crypto lib (EC keygen/ECDH/ECDSA/AES — used by
-#    LBBNet/Packets/Encryption.cpp for the login encryption handshake)
-find_package(OpenSSL REQUIRED)
+# Windows (MSVC): macros that keep <windows.h> from breaking std::min/max and OpenSSL's headers,
+# silence the CRT/Winsock deprecation warnings, UTF-8 source and execution character set,
+# and /bigobj for the big generated data files. Applied to our own targets only.
+function(lbcore_windows_settings target)
+    if(WIN32)
+        target_compile_definitions(${target} PRIVATE
+            NOMINMAX WIN32_LEAN_AND_MEAN NOCRYPT
+            _CRT_SECURE_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /utf-8 /bigobj /MP)
+        endif()
+    endif()
+endfunction()
+lbcore_windows_settings(LBCore)
+if(WIN32)
+    # ws2_32: sockets. crypt32: static OpenSSL (certificate store). iphlpapi, bcrypt: libdatachannel's
+    # ICE (libjuice). Duplicates of what the imported targets already carry are harmless.
+    target_link_libraries(LBCore PRIVATE ws2_32 crypt32 iphlpapi bcrypt)
+endif()
+
+find_package(Threads REQUIRED)
+
+# 5. zlib (used by LBBNet/Packets/Compression.cpp) -- from the system
+find_package(ZLIB REQUIRED)
+
+# 6. OpenSSL 3 libcrypto (EC keygen/ECDSA in LBNet/NetherNet/Identity.cpp and
+#    LBBNet/Packets/Encryption.cpp) -- from the system
+find_package(OpenSSL 3.0 REQUIRED)
 target_link_libraries(LBCore PRIVATE OpenSSL::Crypto)
 
-# 7. Link leveldb (used by LBBNet/World/WorldStorage.cpp for world
-#    persistence). MUST be Mojang's leveldb-mcpe fork
-#    (https://github.com/Mojang/leveldb-mcpe) or a maintained fork of it
-#    (e.g. Amulet-Team/leveldb-mcpe, since Mojang's own repo is gone),
-#    NOT vanilla Google leveldb -- see WorldStorage.h for why.
-#
-#    The library NAME differs by fork: Amulet-Team's CMakeLists.txt keeps
-#    the CMake target named "leveldb_mcpe" (confirmed: their build output
-#    literally says "Built target leveldb_mcpe" and produces
-#    libleveldb_mcpe.so), NOT "leveldb" like upstream Mojang's did -- so
-#    both names are searched for below, in case you're on a different fork.
-#
-#    It also isn't installed to a system prefix by default -- a plain
-#    `cmake --build .` in the leveldb-mcpe repo just leaves the .so in its
-#    own build/ directory and headers in its own include/, it doesn't
-#    `make install` anywhere find_path/find_library would look by default.
-#    HINTS below check, in order: a vendored copy at
-#    Libraries/leveldb-mcpe/ inside this project itself (self-contained,
-#    portable -- see the copy commands in project notes), then a sibling
-#    ~/leveldb-mcpe checkout (the original Termux layout). If yours lives
-#    somewhere else, pass -DCMAKE_PREFIX_PATH=/path/to/leveldb-mcpe when
-#    configuring instead of editing this file.
-find_path(LEVELDB_INCLUDE_DIR NAMES leveldb/c.h
-    HINTS
-        ${CMAKE_SOURCE_DIR}/Libraries/leveldb-mcpe/include
-        $ENV{HOME}/leveldb-mcpe/include
-        ${CMAKE_SOURCE_DIR}/../leveldb-mcpe/include
-)
-find_library(LEVELDB_LIBRARY NAMES leveldb_mcpe leveldb
-    HINTS
-        ${CMAKE_SOURCE_DIR}/Libraries/leveldb-mcpe/lib
-        $ENV{HOME}/leveldb-mcpe/build
-        ${CMAKE_SOURCE_DIR}/../leveldb-mcpe/build
-)
-if(NOT LEVELDB_INCLUDE_DIR OR NOT LEVELDB_LIBRARY)
-    message(FATAL_ERROR
-        "leveldb (Mojang's leveldb-mcpe fork, not vanilla Google leveldb) "
-        "not found. Build/install it from https://github.com/Mojang/leveldb-mcpe "
-        "(or a maintained fork, e.g. Amulet-Team/leveldb-mcpe) before "
-        "configuring this project. If it's not at ~/leveldb-mcpe or "
-        "Libraries/leveldb-mcpe/, pass "
-        "-DCMAKE_PREFIX_PATH=/path/to/leveldb-mcpe when configuring. "
-        "See LBBNet/World/WorldStorage.h for details on why the fork "
-        "specifically is required.")
-endif()
-target_include_directories(LBCore PRIVATE ${LEVELDB_INCLUDE_DIR})
-target_link_libraries(LBCore PRIVATE ${LEVELDB_LIBRARY})
+# Used when a dependency is built from source below: CMake 4 refuses projects
+# that still say cmake_minimum_required(VERSION <3.5), which includes some
+# submodules of libdatachannel; this lifts that limit (older CMake ignores it).
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
-# leveldb-mcpe is linked as a SHARED library (libleveldb_mcpe.so), not
-# static -- that means the LBCore binary needs to find it again at
-# RUNTIME, not just at link time. Since it's vendored inside this project
-# (or a sibling directory) rather than installed to a standard system lib
-# path, the dynamic linker won't find it automatically without help. This
-# bakes the .so's directory into the binary itself as an RPATH (relative
-# to wherever the binary ends up, via $ORIGIN), so it works right after
-# building without needing to `export LD_LIBRARY_PATH=...` every time.
-get_filename_component(LEVELDB_LIB_DIR ${LEVELDB_LIBRARY} DIRECTORY)
-set_target_properties(LBCore PROPERTIES
-    BUILD_RPATH "${LEVELDB_LIB_DIR}"
-    INSTALL_RPATH "${LEVELDB_LIB_DIR}"
-)
+# 6b. NetherNet transport (Minecraft 26.60+): WebRTC via libdatachannel
+#     (ICE + DTLS + SCTP data channels). A system install is used if CMake finds
+#     one (-DCMAKE_PREFIX_PATH=/path/to/prefix or -DLibDataChannel_DIR=... for a
+#     non-standard location); otherwise it is built from source, statically,
+#     without media, websocket, examples or tests.
+find_package(LibDataChannel CONFIG QUIET)
+if(TARGET LibDataChannel::LibDataChannel)
+    message(STATUS "libdatachannel: using the installed copy (${LibDataChannel_DIR})")
+    set(LBCORE_RTC_TARGET LibDataChannel::LibDataChannel)
+elseif(LBCORE_FETCH_DEPS)
+    message(STATUS "libdatachannel: not found, fetching ${LBCORE_LIBDATACHANNEL_TAG} and building it statically")
+    include(FetchContent)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(NO_MEDIA ON CACHE BOOL "" FORCE)
+    set(NO_WEBSOCKET ON CACHE BOOL "" FORCE)
+    set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
+    set(NO_TESTS ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(lbcore_libdatachannel
+        GIT_REPOSITORY ${LBCORE_LIBDATACHANNEL_REPO}
+        GIT_TAG        ${LBCORE_LIBDATACHANNEL_TAG}
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(lbcore_libdatachannel)
+    if(TARGET LibDataChannel::LibDataChannel)
+        set(LBCORE_RTC_TARGET LibDataChannel::LibDataChannel)
+    elseif(TARGET datachannel)
+        set(LBCORE_RTC_TARGET datachannel)
+    else()
+        message(FATAL_ERROR "The fetched libdatachannel did not define a LibDataChannel::LibDataChannel or datachannel target.")
+    endif()
+else()
+    message(FATAL_ERROR
+        "libdatachannel not found. Install it, pass -DCMAKE_PREFIX_PATH=/path/to/prefix "
+        "(or -DLibDataChannel_DIR=...), or configure with -DLBCORE_FETCH_DEPS=ON.")
+endif()
+target_link_libraries(LBCore PRIVATE ${LBCORE_RTC_TARGET} Threads::Threads)
+
+# 7. leveldb: MUST be Mojang's leveldb-mcpe fork (it adds the zlib "raw"
+#    compression Bedrock worlds use), NOT vanilla Google leveldb -- see
+#    LBBNet/World/WorldStorage.h. Only its C API is used (leveldb/c.h).
+#
+#    Search order:
+#      1. -DLEVELDB_ROOT=<dir> (include/ plus lib/, lib64/ or build/ below it),
+#         then CMAKE_PREFIX_PATH and the system paths; the library name is
+#         leveldb_mcpe (Amulet-Team's name) or leveldb;
+#      2. LBCORE_FETCH_DEPS=ON: build the Amulet-Team fork from source, static,
+#         at the commit given in LBCORE_LEVELDB_COMMIT.
+#    A library found in step 1 is test-linked first; vanilla leveldb (e.g. the
+#    distribution's libleveldb-dev) fails that check and is ignored.
+set(LBCORE_LEVELDB_TARGET "")
+set(_ldb_inc_hints "")
+set(_ldb_lib_hints "")
+if(LEVELDB_ROOT)
+    set(_ldb_inc_hints ${LEVELDB_ROOT}/include)
+    set(_ldb_lib_hints ${LEVELDB_ROOT}/lib ${LEVELDB_ROOT}/lib64 ${LEVELDB_ROOT}/build)
+endif()
+find_path(LEVELDB_INCLUDE_DIR NAMES leveldb/c.h HINTS ${_ldb_inc_hints})
+find_library(LEVELDB_LIBRARY NAMES leveldb_mcpe leveldb HINTS ${_ldb_lib_hints})
+
+if(LEVELDB_INCLUDE_DIR AND LEVELDB_LIBRARY)
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_INCLUDES ${LEVELDB_INCLUDE_DIR})
+    set(CMAKE_REQUIRED_LIBRARIES ${LEVELDB_LIBRARY} ZLIB::ZLIB Threads::Threads)
+    unset(LBCORE_LEVELDB_IS_MCPE CACHE)
+    check_cxx_source_compiles("
+        #include <leveldb/c.h>
+        int main() {
+            leveldb_options_t* o = leveldb_options_create();
+            leveldb_options_set_compression(o, leveldb_zlib_raw_compression);
+            leveldb_options_destroy(o);
+            return 0;
+        }" LBCORE_LEVELDB_IS_MCPE)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(LBCORE_LEVELDB_IS_MCPE)
+        message(STATUS "leveldb-mcpe: using ${LEVELDB_LIBRARY}")
+        add_library(lbcore_leveldb UNKNOWN IMPORTED)
+        set_target_properties(lbcore_leveldb PROPERTIES
+            IMPORTED_LOCATION "${LEVELDB_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${LEVELDB_INCLUDE_DIR}"
+            INTERFACE_LINK_LIBRARIES "ZLIB::ZLIB;Threads::Threads")
+        set(LBCORE_LEVELDB_TARGET lbcore_leveldb)
+    else()
+        message(STATUS "leveldb: ${LEVELDB_LIBRARY} is not the leveldb-mcpe fork (no zlib raw compression); ignoring it")
+        unset(LEVELDB_INCLUDE_DIR CACHE)
+        unset(LEVELDB_LIBRARY CACHE)
+    endif()
+endif()
+
+if(NOT LBCORE_LEVELDB_TARGET)
+    if(LEVELDB_ROOT)
+        message(FATAL_ERROR
+            "LEVELDB_ROOT=${LEVELDB_ROOT} does not contain a usable leveldb-mcpe "
+            "(need include/leveldb/c.h and libleveldb_mcpe.a/.so in lib/, lib64/ or build/).")
+    elseif(NOT LBCORE_FETCH_DEPS)
+        message(FATAL_ERROR
+            "leveldb-mcpe (Mojang's fork, not vanilla leveldb) not found. Pass "
+            "-DLEVELDB_ROOT=/path/to/leveldb-mcpe or -DCMAKE_PREFIX_PATH=..., or "
+            "configure with -DLBCORE_FETCH_DEPS=ON.")
+    elseif(NOT LBCORE_LEVELDB_COMMIT MATCHES "^[0-9a-fA-F]+$")
+        message(FATAL_ERROR
+            "leveldb-mcpe has to be fetched, but LBCORE_LEVELDB_COMMIT is not set. "
+            "It must be the full 40-character hash of the commit you want, so that "
+            "every build uses identical sources. Get the current one with:\n"
+            "    git ls-remote ${LBCORE_LEVELDB_REPO} refs/heads/master\n"
+            "and configure with -DLBCORE_LEVELDB_COMMIT=<hash> (or set it as the "
+            "default in CMakeLists.txt, see docs/LINUX.md).")
+    endif()
+    message(STATUS "leveldb-mcpe: not found, fetching ${LBCORE_LEVELDB_COMMIT} and building it statically")
+    include(FetchContent)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(LEVELDB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(LEVELDB_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(lbcore_leveldb_mcpe
+        GIT_REPOSITORY ${LBCORE_LEVELDB_REPO}
+        GIT_TAG        ${LBCORE_LEVELDB_COMMIT}
+    )
+    add_library(zlibstatic INTERFACE)
+    target_link_libraries(zlibstatic INTERFACE ZLIB::ZLIB)
+    FetchContent_MakeAvailable(lbcore_leveldb_mcpe)
+    if(TARGET leveldb_mcpe)
+        set(LBCORE_LEVELDB_TARGET leveldb_mcpe)
+    elseif(TARGET leveldb)
+        set(LBCORE_LEVELDB_TARGET leveldb)
+    else()
+        message(FATAL_ERROR "The fetched leveldb-mcpe did not define a leveldb_mcpe or leveldb target.")
+    endif()
+    get_target_property(_ldb_type ${LBCORE_LEVELDB_TARGET} TYPE)
+    if(_ldb_type STREQUAL "SHARED_LIBRARY")
+        message(WARNING "The leveldb-mcpe fork built a SHARED library even though BUILD_SHARED_LIBS=OFF; "
+                        "LBCore will not find it at run time. Build the fork statically yourself and pass -DLEVELDB_ROOT=...")
+    endif()
+    target_include_directories(LBCore PRIVATE ${lbcore_leveldb_mcpe_SOURCE_DIR}/include)
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(fread_unlocked stdio.h LBCORE_HAVE_UNLOCKED_STDIO)
+    if(NOT LBCORE_HAVE_UNLOCKED_STDIO)
+        target_compile_definitions(${LBCORE_LEVELDB_TARGET} PRIVATE fread_unlocked=fread fwrite_unlocked=fwrite fflush_unlocked=fflush)
+    endif()
+endif()
+# leveldb first, then zlib: static archives need their dependencies after them.
+target_link_libraries(LBCore PRIVATE ${LBCORE_LEVELDB_TARGET} ZLIB::ZLIB)
+
+# ---------------------------------------------------------------------------
+# 8. Tests (ctest). tools/test_itemstack.cpp replays 29 ItemStackRequest packets
+#    captured from a real client through the decoder; it needs none of the
+#    network / OpenSSL / leveldb code.
+# ---------------------------------------------------------------------------
+if(LBCORE_BUILD_TESTS)
+    enable_testing()
+    add_executable(test_itemstack
+        tools/test_itemstack.cpp
+        LBBNet/Packets/ItemStackRequestPacket.cpp
+        LBBNet/Packets/ItemStackIO.cpp
+        LBBNet/Packets/DataTypeHelper.cpp
+        LBBNet/Packets/CreativeItems.cpp
+        LBBNet/Packets/CreativeItemData.cpp
+        LBBNet/Packets/ItemLookup.cpp
+        LBBNet/Packets/ItemLookupData.cpp
+    )
+    target_include_directories(test_itemstack PRIVATE tools)
+    lbcore_enable_warnings(test_itemstack)
+    lbcore_windows_settings(test_itemstack)
+    add_test(NAME itemstack_requests COMMAND test_itemstack)
+    # The 29th captured request drops an item this fresh state does not hold, so
+    # "28 put an item" is the correct result and the program's own exit code only
+    # reports decode failures. Check the summary line it prints.
+    set_tests_properties(itemstack_requests PROPERTIES
+        PASS_REGULAR_EXPRESSION "29 of 29 requests decoded, 28 put an item into the inventory")
+endif()

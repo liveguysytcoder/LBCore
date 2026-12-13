@@ -5,6 +5,8 @@
 #include "PlayStatusPacket.h"
 #include "ResourcePacksInfoPacket.h"
 #include "HandshakePacket.h"
+#include "../Server/Permissions.h"
+#include "../Server/PlayerData.h"
 #include "Encryption.h"
 #include <iostream>
 
@@ -263,7 +265,21 @@ ClientSkinData extractClientSkinData(const string& payload) {
     // in minecraft-data's steve.json template (that default skin predates
     // this field), so this stays empty for clients/tools that don't send
     // it -- matches this file's previous inert default.
-    skin.skinGeometryDataVersion = jsonExtractString(payload, "SkinGeometryDataEngineVersion");
+    // SkinGeometryDataEngineVersion arrives BASE64-encoded in the client-data JWT
+    // (e.g. "MC4wLjA=" == "0.0.0"). PlayerList's GeometryDataMinEngineVersion is a
+    // plain version string, and the 1.26.60 client rejects the base64 form as a
+    // packet violation ("This value is bound to ..."). Decode it, and fall back
+    // to a normal version if it is missing or the useless "0.0.0".
+    {
+        string verB64 = jsonExtractString(payload, "SkinGeometryDataEngineVersion");
+        string ver;
+        if (!verB64.empty()) {
+            vector<uint8_t> vraw = base64Decode(verB64);
+            ver.assign(vraw.begin(), vraw.end());
+        }
+        if (ver.empty() || ver == "0.0.0") ver = "1.14.0";
+        skin.skinGeometryDataVersion = ver;
+    }
 
     string animDataB64 = jsonExtractString(payload, "SkinAnimationData");
     if (!animDataB64.empty()) {
@@ -351,6 +367,14 @@ void handleLogin(int sock, sockaddr_in clientAddr, ClientState& state,
     state.xuid           = identity.xuid;
     state.identityUUID   = identity.identityUUID;
 
+    // Who is this player allowed to be, and what did they have when they left? Resolved
+    // here -- before StartGame -- so the game mode, spawn position and inventory of the
+    // spawn sequence are already theirs.
+    if (!state.playerDataLoaded) {
+        perm::applyOnLogin(state);
+        loadPlayerData(state);
+    }
+
     state.hasSkinData = skin.valid;
     if (skin.valid) {
         state.skinId                 = skin.skinId;
@@ -371,23 +395,13 @@ void handleLogin(int sock, sockaddr_in clientAddr, ClientState& state,
         state.capeOnClassicSkin      = skin.capeOnClassicSkin;
     }
 
-    if (identity.valid && !identity.publicKeyBase64.empty()) {
-        // A real Xbox Live login — e.g. the official Minecraft client,
-        // signed in and playing online — always includes
-        // "identityPublicKey" and expects the encryption handshake here.
-        // Skipping straight to PlayStatus/ResourcePacksInfo (like the
-        // offline flow below does) is why an official client would just
-        // sit there after Login instead of continuing.
-        vector<uint8_t> clientPublicKeyDer = base64Decode(identity.publicKeyBase64);
-        cout << "[DEBUG] publicKeyBase64 field used: " << (jsonExtractString(chainJson, "identityPublicKey").empty() ? "cpk (fallback)" : "identityPublicKey") << "\n";
-        cout << "[DEBUG] publicKeyBase64 value: " << identity.publicKeyBase64 << "\n";
-        cout << "[DEBUG] clientPublicKeyDer length: " << clientPublicKeyDer.size() << " bytes\n";
-        sendServerToClientHandshake(sock, clientAddr, state, clientPublicKeyDer);
-        return;
-    }
-
-    // Older/offline-style logins with no identityPublicKey: keep the
-    // previous unencrypted flow so local/offline testing still works.
+    // NetherNet: NO ServerToClientHandshake. The RakNet-era flow sent one here
+    // to switch on Minecraft's own AES-256-CFB8 layer; over NetherNet the
+    // DTLS channel already encrypts everything, and the client does not expect
+    // (or do) that handshake. Go straight to PlayStatus(LoginSuccess).
+    //
+    // (The Xbox identity chain was still parsed above for the player's name,
+    // XUID and skin; its signature is not verified in this build.)
     //
     // Per the official Bedrock login sequence (minecraft.wiki's "Bedrock
     // Login Sequence" page): ... -> ClientToServerHandshake ->

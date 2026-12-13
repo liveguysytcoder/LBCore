@@ -1,3 +1,5 @@
+#include "Config.h"
+#include "GameMode.h"
 #include "StartGamePacket.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
@@ -11,6 +13,9 @@
 #include <iostream>
 
 using namespace std;
+
+extern const unsigned char kBlockPropertiesBody[];
+extern const size_t kBlockPropertiesBodyLen;
 
 namespace {
 
@@ -78,18 +83,31 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
     writeVarInt64(packet, 1); // ActorRuntimeID
 
     // ── 2: Game Type (varint32/zigzag) ──────────────────────────────────
-    writeZigZag32(packet, static_cast<int32_t>(GameType::Survival));
+    writeZigZag32(packet, state.gameMode); // this player's own game mode (saved data, else server.properties `gamemode=`)
 
     // ── 3: Position (Vec3: float x, y, z) ───────────────────────────────
     // Y=4.0: standing on top of the grass surface at world Y=3 (see
     // LevelChunkPacket.cpp for the actual terrain layout).
-    writeFloat(packet, 0.0f);
-    writeFloat(packet, 4.0f);
-    writeFloat(packet, 0.0f);
+    // A returning player continues where they left (saved EYE position, see PlayerData.cpp);
+    // everyone else spawns at the world spawn.
+    //
+    // FIX: the position in StartGame (and in PlayerAuthInput/MovePlayer) is the
+    // player's EYE position, not the feet. Feet at y=4.0 (top of the grass) means
+    // eyes at 4.0 + 1.62. Sending 4.0 here put the player's feet at 2.38, i.e.
+    // inside the dirt: no ground contact => no jumping, flaky sneaking, floaty movement.
+    if (state.hasSavedPosition) {
+        writeFloat(packet, state.savedX);
+        writeFloat(packet, state.savedY);
+        writeFloat(packet, state.savedZ);
+    } else {
+        writeFloat(packet, 0.0f);
+        writeFloat(packet, 4.0f + 1.62f);
+        writeFloat(packet, 0.0f);
+    }
 
     // ── 4: Rotation (Vec2: float x, y) ──────────────────────────────────
-    writeFloat(packet, 0.0f);
-    writeFloat(packet, 0.0f);
+    writeFloat(packet, state.hasSavedPosition ? state.savedPitch : 0.0f);   // x = pitch
+    writeFloat(packet, state.hasSavedPosition ? state.savedYaw : 0.0f);     // y = yaw
 
     // ── 5: Settings (LevelSettings) ─────────────────────────────────────
     {
@@ -101,7 +119,7 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
         writeZigZag32(packet, 0);                                         // 2: Dimension (0 = Overworld)
 
         writeZigZag32(packet, static_cast<int32_t>(GeneratorType::Overworld)); // 2: Generator Type
-        writeZigZag32(packet, static_cast<int32_t>(GameType::Survival));      // 3: Game Type
+        writeZigZag32(packet, state.gameMode);                                 // 3: Game Type (this player's own mode)
         writeBool(packet, false);                                             // 4: Is Hardcore
         writeZigZag32(packet, 2);   // 5: Game Difficulty (2 = Normal, as the gophertunnel/Dragonfly reference sends)
 
@@ -121,7 +139,13 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
         writeZigZag32(packet, static_cast<int32_t>(EditorWorldType::NonEditor)); // 8: Editor World Type
         writeBool(packet, false); // 9: Is Created In Editor
         writeBool(packet, false); // 10: Is Exported From Editor
-        writeZigZag32(packet, 0); // 11: Day Cycle Stop Time (disabled — 0)
+        // NEW in protocol 2225 (1.26.60+): Editor Level Migration Version, an
+        // int8 (0 = Legacy, 1 = EditorAchievements). Inserted here, which
+        // pushes every later LevelSettings field down by one position. Without
+        // this byte the 26.60+ client reads Day Cycle Stop Time one byte early
+        // and the whole StartGame packet decodes as garbage.
+        writeUByte(packet, 0);    // 11: Editor Level Migration Version (0 = Legacy)
+        writeZigZag32(packet, 0); // 12: Day Cycle Stop Time (disabled — 0)
 
         writeVarInt(packet, static_cast<uint32_t>(EducationEditionOffer::None)); // 12: Education Edition Offer
         writeBool(packet, true);   // 13: Education Features Enabled (reference sends true)
@@ -174,7 +198,7 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
         writeBool(packet, false); // 38: Custom Skins Disabled
         writeBool(packet, false); // 39: Emote Chat Muted
 
-        writeString(packet, "1.26.51"); // 40: Base Game Version — must match the
+        writeString(packet, getConfig().gameVersion); // 41: Base Game Version — must match the
                                      // client's actual build (protocol 2193)
                                      // and agree with ResourcePacksStack's copy
 
@@ -225,14 +249,23 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
     writeUInt64(packet, 0);           // 11: Level Current Time
     writeZigZag32(packet, 0);         // 12: Enchantment Seed
 
-    writeVarInt(packet, 0);           // 13: Block Properties: array count = 0 (no custom blocks)
+    // 13: Block Properties: data-driven wool/concrete slabs and stairs (BlockPropertiesData.cpp).
+    packet.insert(packet.end(), kBlockPropertiesBody, kBlockPropertiesBody + kBlockPropertiesBodyLen);
 
     writeString(packet, "00000000-0000-0000-0000-000000000000"); // 14: Multiplayer Correlation Id
     // 15: Enable Item Stack Net Manager == "server authoritative inventory".
-    // The working reference (Dragonfly) sends TRUE. This server used to send
-    // false while also sending modern full-size inventory windows, i.e. it
-    // told the client to use the legacy inventory system. Aligned with the
-    // reference; nothing in this server depends on the legacy behaviour.
+    // RE-ENABLED (true), matching Dragonfly. This was correctly set to
+    // false earlier, back when no ItemStackRequestPacket handler existed --
+    // at that point, true would have been a lie (declaring a capability
+    // with nothing behind it). That's no longer the case:
+    // ItemStackRequestPacket.cpp now exists, handles Take/Place/Swap/Drop/
+    // Destroy/Consume/MineBlock/CraftCreative, and was cross-checked
+    // against Dragonfly's real handler_item_stack_request.go and
+    // handler_crafting.go. Leaving this false while that handler exists
+    // means the client falls back to the OLD InventoryTransaction system
+    // instead -- which has NO creative-inventory handling at all -- so the
+    // real, working handler never gets used. This is almost certainly why
+    // taking items out of the creative menu didn't work.
     writeBool(packet, true);
     // 16: GameVersion — this is a real version-compatibility field a
     // client can validate against its own build, not a free-text server
@@ -240,7 +273,7 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
     // parse as a version at all. Matched to BaseGameVersion (field 40,
     // "1.26.51") and to the protocol=2193 this project's own log confirms
     // the connecting client actually declares in RequestNetworkSettings.
-    writeString(packet, "1.26.51"); // 16: Game Version
+    writeString(packet, getConfig().gameVersion); // 16: Game Version
 
     writeEmptyNbtCompound(packet);    // 17: Player Property Data (empty NBT compound — see helper above)
 

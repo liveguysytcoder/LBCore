@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include <cstring>
+#include <cstdio>
 
 using namespace std;
 

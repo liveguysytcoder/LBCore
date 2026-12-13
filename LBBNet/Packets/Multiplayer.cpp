@@ -1,4 +1,5 @@
 #include "Multiplayer.h"
+#include "GameMode.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
 #include "PlayerListPacket.h"
@@ -6,8 +7,10 @@
 #include "LevelChunkPacket.h"
 #include "NetworkChunkPublisherUpdatePacket.h"
 #include "../../LBNet/Server/Server.h"
+#include "../Server/Permissions.h"
 #include <cmath>
 #include <cstdlib>
+#include <algorithm>
 #include <iostream>
 
 using namespace std;
@@ -18,7 +21,7 @@ namespace {
 // world spawn until the first input arrives.
 void playerPosition(const ClientState& s, float& x, float& y, float& z) {
     if (s.receivedAuthInput) { x = s.posX; y = s.posY; z = s.posZ; }
-    else                     { x = 0.0f;   y = 4.0f;   z = 0.0f;   }
+    else                     { x = 0.0f;   y = 4.0f + 1.62f;   z = 0.0f;   } // eye position (feet at 4.0 = top of the grass)
 }
 
 // Empty ItemInstance, byte-for-byte the same encoding InventoryContentPacket
@@ -37,15 +40,37 @@ void writeEmptyItemInstance(vector<uint8_t>& p) {
     p.insert(p.end(), extra.begin(), extra.end());
 }
 
-// Same AbilityData UpdateAbilities sends (UpdateAbilitiesPacket.cpp).
-void writeAbilityData(vector<uint8_t>& p, int64_t uniqueId) {
-    writeInt64(p, uniqueId);
-    writeUByte(p, 1);            // permission level: member
-    writeUByte(p, 0);            // command permission: normal
+// ---- pose (sneak / sprint) as entity metadata --------------------------------------
+// Entity metadata key 0 is the Flags bitset (type Int64, zigzag varint). Flag bit
+// numbers are positions in that bitset: 1 = sneaking, 3 = sprinting.
+constexpr int kFlagSneaking = 1;
+constexpr int kFlagSprinting = 3;
+
+int64_t poseFlagsOf(const ClientState& s) {
+    int64_t f = 0;
+    if (s.isSneaking)  f |= (int64_t)1 << kFlagSneaking;
+    if (s.isSprinting) f |= (int64_t)1 << kFlagSprinting;
+    return f;
+}
+
+// Metadata dictionary for AddPlayer: omitted entirely while the player does nothing special.
+void writePoseMetadata(vector<uint8_t>& p, int64_t flags) {
+    if (flags == 0) { writeVarInt(p, 0); return; }
+    writeVarInt(p, 1);          // entries
+    writeVarInt(p, 0);          // key: Flags
+    writeVarInt(p, 7);          // type: Int64
+    writeZigZag64(p, flags);
+}
+
+// Same AbilityData UpdateAbilities sends (UpdateAbilitiesPacket.cpp), for the player `s`.
+void writeAbilityData(vector<uint8_t>& p, const ClientState& s) {
+    writeInt64(p, s.entityId);
+    writeUByte(p, perm::wirePermissionLevel(s));       // permission level: member / operator
+    writeUByte(p, perm::wireCommandPermission(s));     // command permission: normal / game directors
     writeVarInt(p, 1);           // layers
     writeUShort(p, 1);           // base layer
-    writeUInt(p, 0xFFFFF);       // abilities allowed
-    writeUInt(p, 0xFFFFF);       // abilities enabled
+    writeUInt(p, gm::allowedAbilities(s.gameMode, s.isOperator));   // abilities allowed
+    writeUInt(p, gm::enabledAbilities(s.gameMode, s.isOperator));   // abilities enabled
     writeFloat(p, 0.05f);        // fly speed
     writeFloat(p, 0.05f);        // vertical fly speed
     writeFloat(p, 0.1f);         // walk speed
@@ -63,12 +88,13 @@ vector<uint8_t> buildAddPlayer(const ClientState& s) {
     writeFloat(p, 0.0f); writeFloat(p, 0.0f); writeFloat(p, 0.0f); // velocity
     writeFloat(p, s.pitch); writeFloat(p, s.yaw); writeFloat(p, s.headYaw);
     writeEmptyItemInstance(p);                   // held item
-    writeZigZag32(p, 1);                         // game type (creative, as in the join sequence)
-    writeVarInt(p, 0);                           // entity metadata: 0 entries
+    writeZigZag32(p, s.gameMode);                // game type: this player's own mode
+    writePoseMetadata(p, poseFlagsOf(s));        // entity metadata: sneaking / sprinting state
     writeVarInt(p, 0);                           // entity properties: 0 integer props
     writeVarInt(p, 0);                           // entity properties: 0 float props
-    writeAbilityData(p, s.entityId);
+    writeAbilityData(p, s);
     writeVarInt(p, 0);                           // entity links
+    writeBool(p, false);                         // passenger block data: absent (NEW in 2225)
     writeString(p, "");                          // device id
     writeInt(p, -1);                             // build platform (unknown)
     return p;
@@ -98,6 +124,7 @@ void queueTranslatedMessage(ClientState& to, const char* key, const string& play
     writeString(p, key);
     writeVarInt(p, 1);          // parameters
     writeString(p, playerName);
+    writeBool(p, false);        // queue? -- NEW in protocol 2259 (trailing bool of the translate/popup body)
     writeString(p, "");         // xuid
     writeString(p, "");         // platform chat id
     writeBool(p, false);        // no filtered message
@@ -149,6 +176,29 @@ void broadcastPlayerLeft(ClientState& leaving) {
     cout << "[Multiplayer] " << leaving.displayName << " left, notified " << notified << " player(s)\n";
 }
 
+void broadcastPoseIfChanged(ClientState& s) {
+    if (!s.spawned) return;
+    const int64_t flags = poseFlagsOf(s);
+    if (flags == s.lastPoseFlags) return;
+    s.lastPoseFlags = flags;
+
+    vector<uint8_t> p;
+    writeVarInt(p, 39);                          // SetActorData / SetEntityData
+    writeVarInt64(p, (uint64_t)s.entityId);      // the id every OTHER client knows this player by
+    writeVarInt(p, 1);                           // metadata: 1 entry (always sent, even when 0, so "stop" is seen)
+    writeVarInt(p, 0);                           //   key: Flags
+    writeVarInt(p, 7);                           //   type: Int64
+    writeZigZag64(p, flags);
+    writeVarInt(p, 0);                           // int properties
+    writeVarInt(p, 0);                           // float properties
+    writeVarInt64(p, s.lastAuthInputTick);       // tick
+    forEachClient([&](ClientState& other) {
+        if (&other == &s || !other.spawned) return;
+        queueGamePacket(other, p);
+        flushGamePackets(serverSocket, other.addr, other);
+    });
+}
+
 void broadcastMovement(ClientState& mover) {
     if (!mover.spawned) return;
     vector<uint8_t> pk = buildMovePlayer(mover);
@@ -164,46 +214,78 @@ void streamChunksAround(int sock, sockaddr_in addr, ClientState& state) {
 
     int32_t cx = (int32_t)floorf(state.posX / 16.0f);
     int32_t cz = (int32_t)floorf(state.posZ / 16.0f);
-    const bool crossedChunk = (cx != state.lastChunkX || cz != state.lastChunkZ);
-
-    // Re-send NetworkChunkPublisherUpdate periodically (every 60 ticks, ~3s
-    // at 20 tps), not only when the player crosses a chunk boundary. A real
-    // client is documented (and observed, e.g. the bedrock-protocol example
-    // server) to use this packet as its cue to re-request any chunk within
-    // radius it's still missing -- one send can be lost or arrive before
-    // the client is ready to act on it, and there is otherwise no second
-    // chance to recover from that during the initial join.
-    const bool duePeriodic = state.lastAuthInputTick >= state.lastPublisherUpdateTick + 60;
-    if (!crossedChunk && !duePeriodic) return;
-
-    state.lastChunkX = cx;
-    state.lastChunkZ = cz;
-    state.lastPublisherUpdateTick = state.lastAuthInputTick;
+    const bool crossedChunk = !state.publisherUpdateSent || cx != state.lastChunkX || cz != state.lastChunkZ;
 
     const int32_t R = kSentChunkRadius;
-    sendNetworkChunkPublisherUpdate(sock, addr, state,
-                                    (int32_t)floorf(state.posX),
-                                    (int32_t)floorf(state.posY),
-                                    (int32_t)floorf(state.posZ),
-                                    R * 16);
-    int sent = 0;
-    for (int32_t dx = -R; dx <= R; dx++) {
-        for (int32_t dz = -R; dz <= R; dz++) {
-            if (!state.sentChunks.count({cx + dx, cz + dz})) {
-                sendLevelChunk(sock, addr, state, cx + dx, cz + dz);
-                sent++;
-            }
+
+    // NetworkChunkPublisherUpdate: sent only when the tracked chunk
+    // position changes -- confirmed directly against Dragonfly's real
+    // sendChunks() (server/session/session.go): it calls
+    // chunkLoader.Move(tx, pos) and only writes the packet "if
+    // s.chunkLoader.pos() != before" -- not on a timer. The very first
+    // call always counts as a change (publisherUpdateSent starts false),
+    // matching Dragonfly's own loader starting with an unset position.
+    if (crossedChunk) {
+        state.lastChunkX = cx;
+        state.lastChunkZ = cz;
+        state.publisherUpdateSent = true;
+
+        sendNetworkChunkPublisherUpdate(sock, addr, state,
+                                        (int32_t)floorf(state.posX),
+                                        (int32_t)floorf(state.posY),
+                                        (int32_t)floorf(state.posZ),
+                                        R * 16);
+
+        // Unload chunks that fell outside the window around the new
+        // position (still fine to do eagerly; Dragonfly's own
+        // Loader.Move() does this synchronously too, via evictUnused()).
+        for (auto it = state.sentChunks.begin(); it != state.sentChunks.end(); ) {
+            int32_t dx = it->first - cx, dz = it->second - cz;
+            if (dx < -R || dx > R || dz < -R || dz > R) it = state.sentChunks.erase(it);
+            else ++it;
         }
     }
-    // Chunks that left the window are unloaded by the client; forget them so
-    // they are sent again if the player walks back.
-    for (auto it = state.sentChunks.begin(); it != state.sentChunks.end();) {
-        if (abs(it->first - cx) > R || abs(it->second - cz) > R) it = state.sentChunks.erase(it);
-        else ++it;
+
+    // Tick-paced chunk delivery: confirmed directly against Dragonfly's
+    // real sendChunks(), which caps chunk loading to at most 4 NEW chunks
+    // per call ("toLoad := ...; if toLoad > 4 { toLoad = 4 }"), and is
+    // itself called from a 20-times-per-second ticker
+    // ("time.NewTicker(time.Second / 20)") for the whole lifetime of the
+    // session -- not a one-time burst at spawn. This project has no
+    // real timer thread (its main loop only advances when a UDP packet
+    // arrives), so PlayerAuthInput -- which a connected real client sends
+    // at very close to that same 20/sec rate -- is used as the closest
+    // available equivalent tick source. The result is the same shape:
+    // roughly 4 chunks land every ~50ms until the full radius is filled,
+    // instead of dozens/scores of chunks arriving compressed together in
+    // one packet.
+    constexpr int kChunksPerTick = 4;
+
+    vector<pair<int32_t, int32_t>> missing;
+    missing.reserve((2 * R + 1) * (2 * R + 1));
+    for (int32_t dz = -R; dz <= R; dz++) {
+        for (int32_t dx = -R; dx <= R; dx++) {
+            pair<int32_t, int32_t> coord{cx + dx, cz + dz};
+            if (!state.sentChunks.count(coord)) missing.push_back(coord);
+        }
     }
-    flushGamePackets(sock, addr, state);
-    cout << "[Streaming] " << state.displayName << " entered chunk (" << cx << "," << cz
-         << "): sent " << sent << " new chunk(s)\n";
+    if (!missing.empty()) {
+        // Nearest-to-player first, matching how a real client wants (and
+        // Dragonfly's spiral load order approximates) the chunks it's
+        // standing in/near to arrive before distant ones.
+        sort(missing.begin(), missing.end(), [cx, cz](const auto& a, const auto& b) {
+            int64_t da = (int64_t)(a.first - cx) * (a.first - cx) + (int64_t)(a.second - cz) * (a.second - cz);
+            int64_t db = (int64_t)(b.first - cx) * (b.first - cx) + (int64_t)(b.second - cz) * (b.second - cz);
+            return da < db;
+        });
+        int sent = 0;
+        for (auto& coord : missing) {
+            if (sent >= kChunksPerTick) break;
+            sendLevelChunk(sock, addr, state, coord.first, coord.second);
+            sent++;
+        }
+        flushGamePackets(sock, addr, state);
+    }
 }
 
 void handleAnimate(ClientState& state, const vector<uint8_t>& data, size_t& offset) {
@@ -213,6 +295,8 @@ void handleAnimate(ClientState& state, const vector<uint8_t>& data, size_t& offs
     bool hasSwing = readBool(data, offset);
     string swing;
     if (hasSwing) swing = readString(data, offset);
+    // NEW in 2225: trailing Hand (0 = main hand, 1 = off hand).
+    uint8_t hand = (offset < data.size()) ? readUByte(data, offset) : 0;
 
     if (!state.spawned || action != 1) return;   // only arm swings are forwarded
 
@@ -223,6 +307,7 @@ void handleAnimate(ClientState& state, const vector<uint8_t>& data, size_t& offs
     writeFloat(p, dataF);
     writeBool(p, hasSwing);
     if (hasSwing) writeString(p, swing);
+    writeUByte(p, hand);                         // Hand (NEW in 2225)
 
     forEachClient([&](ClientState& c) {
         if (&c == &state || !c.spawned) return;

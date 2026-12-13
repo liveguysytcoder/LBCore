@@ -2,8 +2,7 @@
 #include <vector>
 #include <cstdint>
 #include <string>
-#include <sys/socket.h>
-#include <arpa/inet.h>
+#include "../../LBNet/Platform.h"
 #include "../../LBNet/Server/Clients.h"
 
 using namespace std;
@@ -34,6 +33,10 @@ void announcePlayerJoined(ClientState& joining);
 // Tells every other player that `leaving` is gone (also installed as the
 // removeClient() hook, so it runs on any disconnect/timeout).
 void broadcastPlayerLeft(ClientState& leaving);
+
+// Tells every other player when this player starts/stops sneaking or sprinting
+// (entity metadata flags). Cheap to call every tick: it only sends on a change.
+void broadcastPoseIfChanged(ClientState& s);
 
 // Sends `mover`'s current position/rotation to every other spawned player.
 void broadcastMovement(ClientState& mover);

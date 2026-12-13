@@ -3,7 +3,9 @@
 #include "GamePacketSender.h"
 #include "BlockHash.h"
 #include "../World/WorldStorage.h"
+#include "../World/WorldEdits.h"
 #include <iostream>
+#include <unordered_map>
 
 using namespace std;
 
@@ -37,32 +39,58 @@ void appendEmptySubChunk(vector<uint8_t>& buf, int8_t yIndex) {
     buf.push_back(static_cast<uint8_t>(yIndex));
 }
 
-void appendTerrainSubChunk(vector<uint8_t>& buf, int8_t yIndex) {
+void appendTerrainSubChunk(vector<uint8_t>& buf, int8_t yIndex, int32_t chunkX, int32_t chunkZ) {
     buf.push_back(9);                          // sub-chunk version
     buf.push_back(1);                          // storage layer count
     buf.push_back(static_cast<uint8_t>(yIndex)); // Y index (signed sub-chunk coordinate)
 
-    const int bitsPerBlock = 2;
-    const int blocksPerWord = 32 / bitsPerBlock; // 16
-    const int totalBlocks = 16 * 16 * 16;         // 4096
-    const int wordCount = (totalBlocks + blocksPerWord - 1) / blocksPerWord; // 256
+    // Palette is now built dynamically instead of a fixed 4 entries
+    // (air/bedrock/dirt/grass): a placed or broken block (see WorldEdits.h)
+    // can introduce any name from ItemLookup's "safe placeable" set into a
+    // given chunk, and the palette has to actually contain whatever names
+    // are really present in it, or the index bytes below would point at
+    // entries that don't exist.
+    // Palette keyed by block HASH (not name): a placed stair/log/slab carries its full state in its hash.
+    vector<int32_t> paletteHashes;
+    unordered_map<int32_t, uint16_t> hashToIndex;
+    auto ensureIndex = [&](int32_t hash) -> uint16_t {
+        auto it = hashToIndex.find(hash);
+        if (it != hashToIndex.end()) return it->second;
+        uint16_t idx = static_cast<uint16_t>(paletteHashes.size());
+        paletteHashes.push_back(hash);
+        hashToIndex[hash] = idx;
+        return idx;
+    };
+    const int32_t airH = defaultBlockHash("minecraft:air"), bedrockH = defaultBlockHash("minecraft:bedrock"),
+                  dirtH = defaultBlockHash("minecraft:dirt"), grassH = defaultBlockHash("minecraft:grass_block");
+    ensureIndex(airH); ensureIndex(bedrockH); ensureIndex(dirtH); ensureIndex(grassH);
 
-    buf.push_back(static_cast<uint8_t>((bitsPerBlock << 1) | 1)); // storage header (network flag set)
-
-    vector<uint8_t> indices;
-    indices.reserve(totalBlocks);
+    vector<uint16_t> indices;
+    indices.reserve(16 * 16 * 16);
     for (int x = 0; x < 16; x++) {
         for (int z = 0; z < 16; z++) {
             for (int y = 0; y < 16; y++) {
-                uint8_t paletteIndex;
-                if (y == 0)       paletteIndex = 1; // bedrock
-                else if (y <= 2)  paletteIndex = 2; // dirt
-                else if (y == 3)  paletteIndex = 3; // grass
-                else              paletteIndex = 0; // air
-                indices.push_back(paletteIndex);
+                int32_t worldX = chunkX * 16 + x;
+                int32_t worldY = static_cast<int32_t>(yIndex) * 16 + y;
+                int32_t worldZ = chunkZ * 16 + z;
+                string name; int32_t h;
+                if (!blockEditAt(worldX, worldY, worldZ, name, h)) {
+                    if (y == 0) h = bedrockH; else if (y <= 2) h = dirtH; else if (y == 3) h = grassH; else h = airH;
+                }
+                indices.push_back(ensureIndex(h));
             }
         }
     }
+
+    int bitsPerBlock = 1;
+    while ((1 << bitsPerBlock) < static_cast<int>(paletteHashes.size())) bitsPerBlock++;
+    // Bedrock only has storages of 1,2,3,4,5,6,8 or 16 bits per block (7 and 9-15 do not exist).
+    if (bitsPerBlock == 7) bitsPerBlock = 8; else if (bitsPerBlock > 8) bitsPerBlock = 16;
+    const int blocksPerWord = 32 / bitsPerBlock;
+    const int totalBlocks = 16 * 16 * 16; // 4096
+    const int wordCount = (totalBlocks + blocksPerWord - 1) / blocksPerWord;
+
+    buf.push_back(static_cast<uint8_t>((bitsPerBlock << 1) | 1)); // storage header (network flag set)
 
     for (int w = 0; w < wordCount; w++) {
         uint32_t word = 0;
@@ -77,18 +105,8 @@ void appendTerrainSubChunk(vector<uint8_t>& buf, int8_t yIndex) {
         buf.push_back((word >> 24) & 0xFF);
     }
 
-    int32_t airHash     = computeBlockHash("minecraft:air", {});
-    // infiniburn_bit is a Boolean state (TAG_Byte in NBT, not TAG_Int), which
-    // changes the exact bytes hashed -- see the note in BlockHash.h.
-    int32_t bedrockHash = computeBlockHash("minecraft:bedrock", {{"infiniburn_bit", BlockStateValue::ofByte(0)}});
-    int32_t dirtHash    = computeBlockHash("minecraft:dirt", {});
-    int32_t grassHash   = computeBlockHash("minecraft:grass_block", {});
-
-    writeZigZag32(buf, 4); // palette entry count: ZIGZAG varint (was a plain varint)
-    writeZigZag32(buf, airHash);
-    writeZigZag32(buf, bedrockHash);
-    writeZigZag32(buf, dirtHash);
-    writeZigZag32(buf, grassHash);
+    writeZigZag32(buf, static_cast<int32_t>(paletteHashes.size())); // palette entry count: ZIGZAG varint
+    for (int32_t hash : paletteHashes) writeZigZag32(buf, hash);
 }
 
 void appendBiomeColumn(vector<uint8_t>& buf) {
@@ -128,14 +146,22 @@ void sendLevelChunk(int sock, sockaddr_in clientAddr, ClientState& state, int32_
 
     vector<uint8_t> rawPayload;
     // Persistence: reuse this chunk's saved terrain if it is in the current
-    // format; otherwise (nothing saved, or a stale save from an older
-    // version) generate it and save the fresh copy over the old one.
-    bool loaded = tryLoadChunkRaw(chunkX, chunkZ, rawPayload) && isCurrentPayloadFormat(rawPayload);
+    // format AND nothing in it has been edited since -- otherwise (nothing
+    // saved, a stale save from an older version, or a break/place recorded
+    // in g_blockEdits since it was last generated) regenerate it fresh and
+    // save the new copy over the old one. Without the edits check, a
+    // broken or placed block would only ever show up in the ONE
+    // LevelChunk send that immediately followed it (see WorldEdits.h) --
+    // any later resend of the same chunk (a second player joining, this
+    // same player re-entering render distance) would revert to whatever
+    // was cached, silently undoing the edit.
+    bool loaded = tryLoadChunkRaw(chunkX, chunkZ, rawPayload) && isCurrentPayloadFormat(rawPayload)
+                  && !chunkHasEdits(chunkX, chunkZ);
     if (!loaded) {
         rawPayload.clear();
         for (uint32_t i = 0; i < kInlineSubChunkCount; i++) {
             const int8_t yIndex = static_cast<int8_t>(kLowestSubChunkIndex + static_cast<int>(i));
-            if (yIndex == kTerrainSubChunkIndex) appendTerrainSubChunk(rawPayload, yIndex);
+            if (yIndex == kTerrainSubChunkIndex) appendTerrainSubChunk(rawPayload, yIndex, chunkX, chunkZ);
             else                                 appendEmptySubChunk(rawPayload, yIndex);
         }
         appendBiomeColumn(rawPayload);
@@ -146,6 +172,9 @@ void sendLevelChunk(int sock, sockaddr_in clientAddr, ClientState& state, int32_
 
     writeVarInt(packet, static_cast<uint32_t>(rawPayload.size()));
     packet.insert(packet.end(), rawPayload.begin(), rawPayload.end());
+    // NEW in protocol 2225 (1.26.60+): trailing "Is Client Biome Update" bool.
+    // false = the client keeps its own biome data rather than being overridden.
+    writeBool(packet, false);
 
     state.sentChunks.insert({chunkX, chunkZ}); // remembered for chunk streaming (Multiplayer.cpp)
     queueGamePacket(state, packet);

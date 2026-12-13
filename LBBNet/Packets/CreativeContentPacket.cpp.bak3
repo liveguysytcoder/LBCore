@@ -1,0 +1,128 @@
+#include <cstdlib>
+#include "CreativeContentPacket.h"
+#include "DataTypeHelper.h"
+#include "GamePacketSender.h"
+#include "ItemLookup.h"
+#include <iostream>
+
+using namespace std;
+
+namespace {
+
+// Writes one ItemStack exactly as gophertunnel's Writer.Item() does
+// (minecraft/protocol/writer.go, confirmed by reading it directly):
+//   NetworkID       varint32 (zigzag)
+//   Count           uint16 (LE)
+//   MetadataValue   varuint32
+//   BlockRuntimeID  varint32 (zigzag)
+//   itemUserData    -- if NetworkID == 0 (empty stack): a single
+//                      varuint32(0) byte and nothing else.
+//                   -- otherwise: a varuint32-length-prefixed blob
+//                      containing: int16 NBT-length (0 = "no NBT" here,
+//                      since none of the items below carry NBT),
+//                      then CanBePlacedOn count as a PLAIN uint32 (NOT
+//                      varint -- confirmed via FuncSliceUint32Length in
+//                      gophertunnel's io.go, same "no size compression"
+//                      pattern already established for
+//                      NetworkChunkPublisherUpdate's chunk list), then
+//                      CanBreak count the same way. BlockingTick (int64)
+//                      is only present for the shield item, which none
+//                      of these are, so it's omitted entirely.
+// itemId is the SAME runtime ID already sent to the client in
+// ItemRegistry (see ItemRegistryData.cpp) -- items are referenced by
+// that id everywhere else in the protocol, including here.
+void writeItemStack(vector<uint8_t>& buf, int32_t itemId, uint16_t count) {
+    writeZigZag32(buf, itemId);   // NetworkID
+    writeUShort(buf, count);      // Count
+    writeVarInt(buf, 0);          // MetadataValue (aux/damage value)
+    writeZigZag32(buf, 0);        // BlockRuntimeID (not a block)
+
+
+    vector<uint8_t> extra;
+    writeShort(extra, 0);   // NBT length = 0 (no NBT on any of these)
+    writeUInt(extra, 0);    // CanBePlacedOn: count = 0 (plain uint32)
+    writeUInt(extra, 0);    // CanBreak: count = 0 (plain uint32)
+
+    writeVarInt(buf, (uint32_t)extra.size());
+    buf.insert(buf.end(), extra.begin(), extra.end());
+}
+
+// (Formerly a hand-picked ~40-item starter set lived here. Replaced by
+// ItemLookup.h's full kRegisteredItems table below -- see
+// sendCreativeContentWithItems()'s comment for why.)
+
+} // namespace
+
+// CONFIRMED against gophertunnel's real source (minecraft/conn.go): the
+// server automatically replies to RequestChunkRadius with a genuinely
+// EMPTY `&packet.CreativeContent{}` as part of the StartGame handshake,
+// before SetLocalPlayerAsInitialised is even received. The real,
+// populated item list comes later -- see sendCreativeContentWithItems
+// above, called once Phase 2 begins.
+void sendCreativeContent(int sock, sockaddr_in clientAddr, ClientState& state) {
+    vector<uint8_t> packet;
+    writeVarInt(packet, 145);   // CreativeContent
+    writeVarInt(packet, 0);     // Groups: array count = 0
+    writeVarInt(packet, 0);     // Entries: array count = 0
+    queueGamePacket(state, packet);
+    cout << "[Bedrock] Sent CreativeContent (empty -- matches gophertunnel's handshake default)\n";
+}
+
+// The REAL, populated Creative item list. Confirmed against Dragonfly's
+// own session.New() (server/session/session.go): this is sent AFTER
+// SetLocalPlayerAsInitialised, during session setup -- NOT during the
+// initial StartGame handshake. See sendCreativeContent() below for the
+// one that belongs in the handshake itself.
+//
+// UPDATED: now sends every item this server has actually registered
+// (ItemRegistry's full 1934-entry table, via ItemLookup.h's
+// kRegisteredItems -- see ItemLookupData.cpp for where that came from)
+// instead of a hand-picked ~40-item subset -- "as many items and blocks as
+// are registered" is exactly what the creative menu should offer, since
+// that's the same table the client already resolves every item stack
+// against.
+//
+// ALSO FIXED: CreativeItemNetworkID here used to be written 0-based (the
+// plain loop index i). Confirmed against Dragonfly's real
+// server/session/player.go creativeContent(): it writes
+// `CreativeItemNetworkID: uint32(index) + 1` -- 1-based -- and its own
+// handler for taking an item back out (handleCreativeCraft(), in
+// server/session/handler_crafting.go) does `index := a.CreativeItemNetworkID - 1`
+// to undo that same +1. Sending 0-based here meant a real client's first
+// reference to "the item at network id 1" (meaning our index 0) was
+// actually being matched against nothing (id 0 is universally the
+// "empty stack" sentinel elsewhere in this protocol), and every id after
+// that was one entry off from what the client meant. See
+// ItemStackRequestPacket.cpp's handling of CraftCreativeStackRequestAction
+// for the matching -1 on the read side.
+void sendCreativeContentWithItems(int sock, sockaddr_in clientAddr, ClientState& state) {
+    // Gamepacket header (varint) for CreativeContent = 145 (0x91).
+    vector<uint8_t> packet;
+    writeVarInt(packet, 145);
+
+    // Groups (ordinal 0): confirmed against gophertunnel's creative.go --
+    // EVERY creative item must belong to a group, even if that means a
+    // single "anonymous" one (empty name, empty icon), or the client
+    // will refuse to render the tab at all. One anonymous Construction-
+    // category group is enough for a flat, ungrouped item list.
+    writeVarInt(packet, 1);              // Groups: array count = 1
+    writeUByte(packet, 1);               // Category = Construction (1)
+    writeString(packet, "");             // Name = "" (anonymous group)
+    writeItemStack(packet, 0, 0);        // Icon = empty item stack
+
+    // Entries (ordinal 1): CreativeItemNetId (varuint32, unique per
+    // entry, 1-based -- see the comment above), Item Instance (ItemStack),
+    // Group Index (varuint32 -- 0, since there's only the one anonymous
+    // group above).
+    size_t limit = kRegisteredItemCount;
+    if (const char* e = getenv("LB_CREATIVE_LIMIT")) { size_t n = (size_t)atoi(e); if (n < limit) limit = n; }
+    writeVarInt(packet, (uint32_t)limit);
+    for (uint32_t i = 0; i < limit; i++) {
+        writeVarInt(packet, i + 1);                                    // Creative Net Id (1-based)
+        writeItemStack(packet, kRegisteredItems[i].id, 1);             // Item Instance, count=1
+        writeVarInt(packet, 0);                                        // Group Index = 0
+    }
+
+    queueGamePacket(state, packet);
+    cout << "[Bedrock] Sent CreativeContent (" << kRegisteredItemCount << " items -- full registry)\n";
+}

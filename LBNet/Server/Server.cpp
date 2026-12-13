@@ -1,104 +1,161 @@
 #include <iostream>
-#include <sys/socket.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-#include <cstring>
 #include <vector>
 #include "Server.h"
+#include "Clients.h"
+#include "../NetherNet/NetherNetServer.h"
 #include "../../LBBNet/Packets/DisconnectPacket.h"
+#include "../../LBBNet/Server/PacketHandler.h"
 #include "../../Config/Config.h"
+#include "../../LBBNet/Server/Commands.h"
+#include "../../LBBNet/Server/PlayerData.h"
+#include "../../LBBNet/World/Gravity.h"
+#include "../../LBBNet/World/ItemEntities.h"
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <deque>
+#include <mutex>
+#include <thread>
 
 using namespace std;
 
 bool running = true;
 int serverSocket = -1;
-sockaddr_in serverAddress{};
 
-sockaddr_in getServerAddress() {
-    return serverAddress;
+namespace {
+
+// ---- console: lines typed into the terminal become commands ----
+// stdin is read on its own thread (getline blocks), but the lines are only QUEUED here;
+// they are executed on the main loop thread like every other piece of game logic.
+mutex g_consoleMutex;
+deque<string> g_consoleLines;
+
+void consoleReader() {
+    string line;
+    while (getline(cin, line)) {
+        lock_guard<mutex> lock(g_consoleMutex);
+        g_consoleLines.push_back(line);
+    }
+    // stdin closed (e.g. started with nohup): the server just keeps running without a console.
 }
+
+void drainConsole() {
+    for (;;) {
+        string line;
+        {
+            lock_guard<mutex> lock(g_consoleMutex);
+            if (g_consoleLines.empty()) return;
+            line = g_consoleLines.front();
+            g_consoleLines.pop_front();
+        }
+        size_t a = line.find_first_not_of(" \t\r");
+        if (a == string::npos) continue;
+        runConsoleCommand(line.substr(a));
+    }
+}
+
+// Ctrl+C / kill: only set a flag; the main loop then saves everyone and shuts down cleanly.
+volatile sig_atomic_t g_stopSignal = 0;
+void onStopSignal(int) { g_stopSignal = 1; }
+
+// Windows console handler (Platform.h): same flag, plus a way to wait until the shutdown below
+// has finished, because closing the console window kills the process when the handler returns.
+atomic<bool> g_shutdownDone{false};
+#ifdef _WIN32
+void requestStop() { g_stopSignal = 1; }
+bool shutdownFinished() { return g_shutdownDone.load(); }
+#endif
+
+}  // namespace
 
 void start() {
     const ServerConfig& config = getConfig();
 
-    cout << "[INFO] Starting UDP listener on " << config.bindAddress
-         << ":" << config.port << "...\n";
-
-    struct sockaddr_in serverAddr{}, clientAddr{};
-    char buffer[2048];
-    socklen_t addrLen = sizeof(clientAddr);
-
-    // Create UDP socket
-    serverSocket = socket(AF_INET, SOCK_DGRAM, 0);
-    if (serverSocket < 0) {
-        perror("[ERROR] Socket creation failed");
+    cout << "[INFO] Starting NetherNet transport (Minecraft 26.60+, no RakNet)...\n";
+    if (!nethernet::startNetherNet()) {
+        cout << "[ERROR] Could not start the NetherNet transport - see messages above.\n";
+        platformPauseIfOwnConsole();   // Windows double-click: keep the window open (no-op elsewhere)
         return;
     }
+    serverSocket = 0;  // "transport is up" (see Server.h)
 
-    serverAddr.sin_family = AF_INET;
-    serverAddr.sin_port = htons(config.port);
+#ifdef _WIN32
+    // Ctrl+C, Ctrl+Break and closing the console window (SIGTERM does not exist on Windows).
+    platformInstallStopHandler(requestStop, shutdownFinished);
+#else
+    signal(SIGINT, onStopSignal);
+    signal(SIGTERM, onStopSignal);
+    // Closing the terminal / Termux session sends SIGHUP; the default action kills the process
+    // without saving. Treat it like Ctrl+C, but keep "ignored" if it was started with nohup.
+    if (signal(SIGHUP, onStopSignal) == SIG_IGN) signal(SIGHUP, SIG_IGN);
+#endif
+    thread(consoleReader).detach();
+    cout << "[READY] Console commands: op <name>, deop <name>, gamemode <mode> <player>, give <player> <item> [amount], list, save, stop\n";
 
-    // "0.0.0.0" -> INADDR_ANY, which listens on every interface at once
-    // (LAN + localhost + public internet). This is correct for every
-    // hosting target and is why there's no separate "local" vs "public"
-    // mode - only override bind-address in server.properties if you
-    // deliberately want to restrict which interfaces can connect.
-    if (config.bindAddress == "0.0.0.0" || config.bindAddress.empty()) {
-        serverAddr.sin_addr.s_addr = INADDR_ANY;
-    } else {
-        if (inet_pton(AF_INET, config.bindAddress.c_str(), &serverAddr.sin_addr) != 1) {
-            cout << "[WARN] Invalid bind-address '" << config.bindAddress
-                 << "' - falling back to 0.0.0.0 (all interfaces)\n";
-            serverAddr.sin_addr.s_addr = INADDR_ANY;
-        }
-    }
+    auto lastAutosave = chrono::steady_clock::now();
 
-    if (::bind(serverSocket, (struct sockaddr*)&serverAddr, sizeof(serverAddr)) < 0) {
-        perror("[ERROR] Bind failed");
-        close(serverSocket);
-        return;
-    }
-
-    cout << "[READY] Listening for packets on " << config.bindAddress
-         << ":" << config.port << "...\n";
+    cout << "[READY] Join with Add Server -> address <this machine>, port "
+         << config.port << " (TCP signaling; game data uses UDP " << config.webrtcPort << ")\n";
 
     while (running) {
-        memset(buffer, 0, sizeof(buffer));
+        if (g_stopSignal) { running = false; break; }
 
-        ssize_t bytesReceived = recvfrom(
-            serverSocket, buffer, sizeof(buffer), 0,
-            (struct sockaddr*)&clientAddr, &addrLen
-        );
+        // Housekeeping that must happen even when nobody is sending anything.
+        drainConsole();
+        tickFallingBlocks();             // gravity blocks in the air (20 Hz, no-op when none are falling)
+        tickItemEntities();              // dropped items: physics, pickup, 5 minute despawn
+        auto now = chrono::steady_clock::now();
+        if (now - lastAutosave >= chrono::seconds(getConfig().autosaveSeconds)) {
+            saveAllPlayers();
+            lastAutosave = now;
+        }
 
-        if (bytesReceived > 0) {
-            cout << "\nReceived " << bytesReceived << " bytes from "
-                 << inet_ntoa(clientAddr.sin_addr)
-                 << ":" << ntohs(clientAddr.sin_port) << endl;
-            
-            cout << "RAW(" << bytesReceived << "): ";
-            for (ssize_t i = 0; i < bytesReceived; i++)
-                printf("%02X ", (unsigned char)buffer[i]);
-            cout << "\n";
+        nethernet::NetEvent ev;
+        if (!nethernet::popNetEvent(ev, (fallingBlocksActive() || itemEntitiesMoving()) ? 10 : 100)) {   // poll faster while blocks fall, for smooth motion
+            nethernet::reapStalePeers();
+            continue;
+        }
 
-            vector<unsigned char> data(buffer, buffer + bytesReceived);
-            try {
-                decodePacket(serverSocket, clientAddr, data);
-            } catch (const std::exception& e) {
-                // A malformed packet must never take the whole server down.
-                cout << "[ERROR] Dropped malformed packet from "
-                     << inet_ntoa(clientAddr.sin_addr) << ":" << ntohs(clientAddr.sin_port)
-                     << " (" << e.what() << ")\n";
+        const uint32_t ip = nethernet::connIdToIp(ev.connId);
+        sockaddr_in addr = nethernet::connIdToAddr(ev.connId, ip);
+
+        try {
+            switch (ev.type) {
+                case nethernet::NetEvent::Open: {
+                    ClientState& st = getOrCreateClient(addr);
+                    (void)st;
+                    cout << "[NetherNet] Data channel open: conn " << ev.connId << " ("
+                         << inet_ntoa(addr.sin_addr) << ")\n";
+                    break;
+                }
+                case nethernet::NetEvent::Message: {
+                    ClientState* st = findExistingClient(addr);
+                    if (!st) break;  // late message from an already-closed connection
+                    handleBedrockPacket(serverSocket, addr, *st, ev.data);
+                    break;
+                }
+                case nethernet::NetEvent::Close: {
+                    cout << "[NetherNet] Connection closed: conn " << ev.connId << "\n";
+                    if (ClientState* leaving = findExistingClient(addr)) savePlayerData(*leaving);  // inventory, mode, position
+                    removeClient(addr);  // fires the "player left" broadcast hook
+                    nethernet::nethernetClose(ev.connId);
+                    break;
+                }
             }
+        } catch (const std::exception& e) {
+            // A malformed message must never take the whole server down.
+            cout << "[ERROR] Dropped malformed message from conn " << ev.connId
+                 << " (" << e.what() << ")\n";
         }
     }
 
+    landAllFallingBlocksNow();           // blocks still in the air are placed on the ground, not lost
+    saveAllPlayers();
     disconnectAllClients(68 /* Shutdown */, "Server closed");
+    nethernet::stopNetherNet();
     cout << "[INFO] Server stopped.\n";
-
-    if (serverSocket != -1) {
-        close(serverSocket);
-        serverSocket = -1;
-    }
+    serverSocket = -1;
+    g_shutdownDone = true;
 }
 
 void stopServer() {

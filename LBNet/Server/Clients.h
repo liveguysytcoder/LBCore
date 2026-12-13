@@ -4,87 +4,37 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <array>
 #include <cstdint>
 #include <functional>
-#include <arpa/inet.h>
-#include <sys/socket.h>
+#include <tuple>
+#include "../Platform.h"
+#include <atomic>
 
 using namespace std;
 
-// Fragmented (split) packet reassembly buffer for a single splitId.
-struct SplitPacketBuffer {
-    uint32_t splitCount = 0;
-    map<uint32_t, vector<uint8_t>> fragments;
-};
-
-// All RakNet-level state that must be tracked PER CONNECTED CLIENT.
+// All per-connection state for one connected player.
 //
-// Previously this project kept these counters as global variables shared by
-// every client on the server. That corrupts state the moment a second
-// client connects: sequence numbers, reliable-message indices, ordering
-// indices, ACK/NACK bookkeeping and split-packet reassembly buffers would
-// all be mixed between unrelated connections. Each client now gets its own
-// isolated copy of everything a RakNet connection needs to track.
+// The transport underneath is NetherNet (WebRTC data channels, see
+// LBNet/NetherNet/). It already provides reliability, ordering, fragmentation
+// and encryption, so -- unlike the old RakNet layer -- there are no sequence
+// numbers, ACK/NACK bookkeeping, split buffers or MTU here any more. Only the
+// game-level state remains.
+//
+// Connection identity: the game code passes a `sockaddr_in` around as the
+// "handle" of a client (that is how every packet sender is written). For
+// NetherNet connections that struct is synthesized: sin_addr is the player's
+// real IP (taken from the signaling request) and sin_port carries this
+// connection's unique id. See nethernet::connIdToAddr().
 struct ClientState {
     uint16_t index = 0;
 
-    // Outgoing FrameSetPacket sequence number (datagram sequence number).
-    uint32_t nextSeqNum = 0;
-    // Outgoing reliable-message index (capsule index for reliable frames).
-    uint32_t nextReliableIndex = 0;
-    // Outgoing ordering index (ordering channel 0).
-    uint32_t nextOrderingIndex = 0;
-
-    // Incoming datagram sequence tracking, used to detect gaps for NACKs.
-    uint32_t expectedSeq = 0;
-    bool hasReceivedAny = false;
-    set<uint32_t> ackedSeqs;
-
-    // Outgoing datagrams kept around so we can resend them if the client NACKs.
-    map<uint32_t, vector<uint8_t>> sentPackets;
-
     // Packet bodies queued via queueGamePacket() (GamePacketSender.cpp),
     // each already length-prefixed, waiting for the next flushGamePackets()
-    // call to combine them all into one encrypted batch and send it --
+    // call to combine them all into one compressed batch and send it --
     // matching gophertunnel's real bufferedSend/Flush() model instead of
-    // sending every packet as its own separate encrypted RakNet message.
+    // sending every packet as its own separate message.
     vector<uint8_t> pendingBatch;
-
-    // Split-packet reassembly buffers, keyed by splitId.
-    map<uint16_t, SplitPacketBuffer> splitBuffers;
-
-    // Reliable-Ordered delivery enforcement for INCOMING frames, ordering
-    // channel 0 (the only channel this project's sender ever uses -- see
-    // GamePacketSender.cpp). Confirmed as a real, previously-missing piece:
-    // frames were being handed to processFrameContent() the instant they
-    // physically arrived, with orderingIndex read off the wire but never
-    // actually checked against anything. That let frames a real client
-    // sent in one order (e.g. a resource-pack response, then later
-    // something else) reach the game layer in a DIFFERENT order if they
-    // happened to arrive out of sequence -- observed directly as a
-    // ResourcePackClientResponse(Completed) being processed before an
-    // earlier ResourcePackClientResponse(HaveAllPacks) the client had
-    // actually sent first. nextExpectedOrderingIndex is the next index
-    // this client is allowed to advance past; orderedFrameBuffer holds
-    // fully-reassembled (split or not) payloads that arrived early,
-    // waiting their turn. See deliverOrdered() in PacketHandler.cpp.
-    uint32_t nextExpectedOrderingIndex = 0;
-    map<uint32_t, vector<uint8_t>> orderedFrameBuffer;
-
-    // MTU this client negotiated during the OpenConnectionRequest1/Reply1 +
-    // OpenConnectionRequest2/Reply2 handshake (see OpenConnectionRequest2.cpp).
-    // Used by sendGamePacket() to decide when an outgoing game packet body is
-    // too big for one datagram and has to be split across multiple RakNet
-    // split-packet frames instead of being handed to sendto() as one
-    // oversized datagram. Defaulted to a conservative value in case a game
-    // packet somehow needs sending before the handshake finished.
-    uint16_t mtu = 1400;
-
-    // Outgoing split-packet id counter. Each logical game packet body that
-    // needs splitting gets the next value here, shared by all of its
-    // fragments (splitId), so the receiving end can tell fragments of
-    // different oversized packets apart.
-    uint16_t nextSplitId = 0;
 
     // Whether NetworkSettings has already been negotiated (compression, etc).
     bool compressionEnabled = false;
@@ -101,7 +51,7 @@ struct ClientState {
     // JWT (see extractClientSkinData() in LBBNet/Packets/LoginPacket.h/.cpp).
     // Kept as flat primitive fields here (mirroring displayName/xuid/
     // identityUUID above) rather than a LBBNet-layer struct, so this
-    // RakNet-layer header doesn't have to depend on the game-layer one.
+    // transport-layer header doesn't have to depend on the game-layer one.
     // hasSkinData stays false (and every field below stays at its
     // placeholder default) for connections that sent no usable clientData
     // -- PlayerListPacket.cpp falls back to a baked default skin in that
@@ -155,11 +105,10 @@ struct ClientState {
     // SetLocalPlayerAsInitialised. See sendSpawnSequencePhase2().
     bool spawnPhase2Sent = false;
 
-    // Login encryption handshake state (see LBBNet/Packets/Encryption.h and
-    // HandshakePacket.h/.cpp). Only turned on for clients that logged in
-    // with a real Xbox Live identity chain — e.g. the official Minecraft
-    // client signed in and playing online, as opposed to older
-    // offline/no-chain test logins this project also still supports.
+    // Legacy RakNet-era login encryption state (see LBBNet/Packets/Encryption.h).
+    // NetherNet connections are already encrypted by DTLS, and Minecraft's own
+    // AES layer is NOT used over NetherNet, so these stay false/empty. Kept
+    // only so Encryption.cpp still compiles.
     bool encryptionEnabled = false;
     vector<uint8_t> encryptionKey; // SHA-256(salt + ECDH secret), 32 bytes
     uint64_t sendPacketCounter = 0; // per-direction, feeds the checksum trailer
@@ -186,7 +135,7 @@ struct ClientState {
     uint64_t lastPublisherUpdateTick = 0;
 
     // ---- multiplayer / chunk-streaming state (added for 26.51 update) ----
-    // This client's UDP address, stored so the server can send to it from
+    // This client's synthesized connection handle (see top of file), stored so the server can send to it from
     // code running on behalf of a DIFFERENT client (chat, other players).
     sockaddr_in addr{};
     // The id every OTHER client uses for this player (AddPlayer/MovePlayer/
@@ -197,7 +146,33 @@ struct ClientState {
     bool spawned = false;
     // Chunk the player was last streamed around + chunks the client holds.
     int32_t lastChunkX = 0, lastChunkZ = 0;
+    // Set the first time streamChunksAround() runs for this client. Needed
+    // because lastChunkX/lastChunkZ default to (0,0), which is a real,
+    // reachable chunk -- without this flag, a player who genuinely spawns
+    // in chunk (0,0) would skip the very first NetworkChunkPublisherUpdate
+    // (see Multiplayer.cpp), since (0,0) would look unchanged.
+    bool publisherUpdateSent = false;
     set<pair<int32_t, int32_t>> sentChunks;
+    // Blocks this client has broken (creative mode), so a chunk re-sent or
+    // streamed in later still shows air there instead of the original
+    // generated terrain. Confirmed against Dragonfly's real
+    // Player.StartBreaking()/FinishBreaking(): the block position is
+    // remembered on StartBreak (no destruction yet), and only actually
+    // destroyed once PredictDestroyBlock/StopBreak arrives.
+    bool isBreakingBlock = false;
+    int32_t breakingX = 0, breakingY = 0, breakingZ = 0;
+    set<tuple<int32_t, int32_t, int32_t>> brokenBlocks;
+
+    // ---- pose/action state (PlayerActionPacket.cpp) ----
+    // ADDED: internal bookkeeping for StartSneak/StopSneak, StartSprint/
+    // StopSprint, and StartSleeping/StopSleeping. Server-side state only --
+    // nothing currently broadcasts a pose change to OTHER clients (that
+    // would mean sending SetActorData with the sneaking/sprinting metadata
+    // flags to everyone else, which is a reasonable next step but a
+    // separate piece of work from just tracking the state correctly).
+    bool isSneaking = false;
+    bool isSprinting = false;
+    bool isSleeping = false;
     // PlayerAuthInput extras.
     uint32_t authInputCount = 0;
     uint64_t inputFlagMask = 0;
@@ -206,6 +181,62 @@ struct ClientState {
     // Chat flood guard (see Chat.cpp).
     int64_t chatWindowStartMs = 0;
     uint32_t chatWindowCount = 0;
+
+    // ---- inventory state (ItemStackRequestPacket.cpp) ----
+    // A single inventory slot's contents. name=="" means empty.
+    // stackNetworkId identifies THIS particular stack instance to the
+    // client (StackRequestSlotInfo/StackResponseSlotInfo) -- it changes
+    // every time the slot's contents change (see nextStackNetworkId
+    // below), and is how the client tells "the same stack, unmoved" apart
+    // from "a new/different stack now sitting in this slot".
+    // aux / blockRuntimeId / nbt carry the rest of the item's identity (potion type, block
+    // state, enchantments...) so a stack keeps looking right when the server re-sends it.
+    struct ItemStackSlot {
+        string name;
+        uint16_t count = 0;
+        int32_t stackNetworkId = 0;
+        uint32_t aux = 0;
+        int32_t blockRuntimeId = 0;
+        string nbt;   // raw little-endian NBT bytes (empty = none)
+    };
+    // ContainerHotBar(28), ContainerInventory(29) and
+    // ContainerCombinedHotBarAndInventory(12) all address THIS SAME
+    // 36-slot array directly by slot number (0-35) -- confirmed against
+    // Dragonfly's real server/session/player.go invByID(), which maps all
+    // three of those container ids to the one combined inventory object.
+    array<ItemStackSlot, 36> mainInventory{};
+    ItemStackSlot cursorItem;        // ContainerCursor (59)
+    ItemStackSlot offhandItem;       // ContainerOffhand (34)
+    array<ItemStackSlot, 4> armorItems{}; // ContainerArmor (6)
+    // Holds whatever CraftCreativeStackRequestAction last produced, until
+    // the client's own follow-up Take/Place action moves it out --
+    // ContainerCreatedOutput (60) always resolves to this ONE slot
+    // regardless of the actual slot number the client references, which
+    // is a deliberate simplification of Dragonfly's real (larger, general-
+    // purpose) crafting-UI inventory: see
+    // ItemStackRequestPacket.cpp's handleCraftCreative() comment.
+    ItemStackSlot pendingCreatedOutput;
+    // Monotonically increasing; 0 is reserved for "slot is empty" (matches
+    // StackRequestSlotInfo/StackResponseSlotInfo's own convention of
+    // treating stackNetworkId<=0 as "none").
+    int32_t nextStackNetworkId = 1;
+    uint8_t selectedHotbarSlot = 0;   // 0-8, from MobEquipment / PlayerHotbar
+
+    // ---- per-player game state (PlayerData.cpp / Permissions.cpp / Commands.cpp) ----
+    // This player's game mode (gm::Survival/Creative/Adventure/Spectator). Set at
+    // login from saved player data, else server.properties `gamemode=`.
+    int32_t gameMode = 0;
+    // Operator status (see Permissions.h). Cached here at login and refreshed by /op, /deop.
+    bool isOperator = false;
+    // True once saved data was loaded (or a fresh profile created) for this player.
+    // Nothing is ever SAVED before this is set, so a player who drops out mid-login
+    // cannot overwrite their saved inventory with an empty one.
+    bool playerDataLoaded = false;
+    // Position/rotation restored from saved data; used by StartGame. posY is the EYE height.
+    bool hasSavedPosition = false;
+    float savedX = 0, savedY = 0, savedZ = 0, savedYaw = 0, savedPitch = 0;
+    // Pose flags last broadcast to other players (sneak/sprint), to send changes only.
+    int64_t lastPoseFlags = 0;
 };
 
 string getClientKey(sockaddr_in clientAddr);
@@ -223,6 +254,10 @@ ClientState* findExistingClient(sockaddr_in clientAddr);
 
 // Calls fn for every connected client (used for broadcasts).
 void forEachClient(const function<void(ClientState&)>& fn);
+
+// Number of currently connected clients. Atomic because the HTTP signaling
+// thread reads it (GET /v1/join reports the player count).
+extern std::atomic<int> g_clientCount;
 
 // Optional hook invoked from removeClient() just before a client's state is
 // destroyed (set by Multiplayer.cpp to announce the departure to others).

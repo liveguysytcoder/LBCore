@@ -1,8 +1,7 @@
 #pragma once
 #include <iostream>
 #include <vector>
-#include <sys/socket.h>
-#include <arpa/inet.h>
+#include "../../LBNet/Platform.h"
 #include "../../LBNet/Server/Clients.h"
 
 using namespace std;

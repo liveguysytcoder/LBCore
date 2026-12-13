@@ -1,18 +1,22 @@
 #pragma once
 #include <iostream>
-#include <sys/socket.h>
-#include <arpa/inet.h>
-#include <unistd.h>
+#include "../Platform.h"
 #include <cstring>
 #include <vector>
 
 using namespace std;
 
-void decodePacket(int sock, sockaddr_in clientAddr, const vector<unsigned char>& data);
+// Runs the server until stopServer() is called. Starts the NetherNet transport
+// (HTTP signaling + WebRTC) and then processes its events on THIS thread --
+// every piece of game logic runs here, so no game-state locking is needed.
 void start();
 void stopServer();
-sockaddr_in getServerAddress();
 
 extern bool running;
+
+// Vestigial "socket" argument. The game layer's senders were written as
+// f(int sock, sockaddr_in client, ClientState&). NetherNet has no server
+// socket, so this is just a "transport is up" flag: >= 0 while the server is
+// running, -1 otherwise. (DisconnectPacket.cpp checks it.) The value is not
+// used for any I/O.
 extern int serverSocket;
-extern sockaddr_in serverAddress;

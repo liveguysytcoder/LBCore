@@ -1,7 +1,6 @@
 #pragma once
 #include <cstdint>
-#include <sys/socket.h>
-#include <arpa/inet.h>
+#include "../../LBNet/Platform.h"
 #include "../../LBNet/Server/Clients.h"
 
 using namespace std;
@@ -43,3 +42,8 @@ namespace InventoryWindowId {
 // This sends empty containers (itemCount = 0), which is correct for a
 // fresh player with nothing in their inventory yet.
 void sendInventoryContent(int sock, sockaddr_in clientAddr, ClientState& state, int32_t windowId);
+
+// InventorySlot (id 50): updates ONE slot of a window on the client (used after the server
+// itself changes an item -- block pick, placing a block in survival, ...). Sent immediately.
+void sendInventorySlot(int sock, sockaddr_in clientAddr, ClientState& state, int32_t windowId, uint32_t slot,
+                       const ClientState::ItemStackSlot& item);

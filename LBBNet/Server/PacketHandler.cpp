@@ -1,3 +1,5 @@
+#include "../Packets/ItemUse.h"
+#include "../Packets/BlockSounds.h"
 #include "PacketHandler.h"
 #include <algorithm>
 #include <iostream>
@@ -16,11 +18,16 @@
 #include "../Packets/SubChunkPacket.h"
 #include "../Packets/GamePacketSender.h"
 #include "../Packets/PlayerAuthInputPacket.h"
+#include "../Packets/PlayerActionPacket.h"
+#include "../Packets/InventoryTransactionPacket.h"
+#include "../Packets/ItemStackRequestPacket.h"
 #include "../Packets/TickSyncPacket.h"
 #include "../Packets/Multiplayer.h"
 #include "../Packets/Chat.h"
-#include <sys/socket.h>
-#include <arpa/inet.h>
+#include "../Packets/ContainerPacket.h"
+#include "../Packets/InventoryActions.h"
+#include "../Packets/GameMode.h"
+#include "../../LBNet/Platform.h"
 
 using namespace std;
 
@@ -160,6 +167,30 @@ void handleGamePacket(int sock, sockaddr_in clientAddr, ClientState& state, cons
             handlePlayerAuthInput(sock, clientAddr, state, data, offset);
             break;
 
+        case 0x24: // PlayerAction (36) -- ADDED: block breaking (creative
+            // mode). See PlayerActionPacket.h/.cpp for the confirmed real
+            // ActionType values and why destruction happens on
+            // StopBreak/PredictDestroyBlock, not CreativePlayerDestroyBlock.
+            handlePlayerAction(sock, clientAddr, state, data, offset);
+            break;
+
+        case 0x1E: // InventoryTransaction (30) -- ADDED: block placing.
+            // Confirmed packet id against gophertunnel's real
+            // minecraft/protocol/packet/id.go. See
+            // InventoryTransactionPacket.h/.cpp for the confirmed wire
+            // format and why this (not ItemStackRequest) is what still
+            // carries block placement.
+            handleInventoryTransaction(sock, clientAddr, state, data, offset);
+            break;
+
+        case 0x93: // ItemStackRequest (147) -- ADDED: inventory moves and
+            // taking items out of the creative menu. Confirmed packet id
+            // against gophertunnel's real id.go. See
+            // ItemStackRequestPacket.h/.cpp for the supported action types
+            // and what's deliberately out of scope.
+            handleItemStackRequest(sock, clientAddr, state, data, offset);
+            break;
+
         case 0x17: // TickSync -- ADDED: previously completely unhandled,
             // not even acknowledged. Real clients use this as a request/
             // response timing handshake right around when they start
@@ -204,15 +235,35 @@ void handleGamePacket(int sock, sockaddr_in clientAddr, ClientState& state, cons
                 case 5: actionName = "npc_open";           break;
                 case 6: actionName = "open_inventory";     break;
             }
+            if (actionId != 4) // mouse_over_entity fires continuously while aiming at an entity -- don't log it
             cout << "[Bedrock] Interact: action_id=" << (int)actionId << " (" << actionName << ")"
                  << " target_entity_id=" << targetEntityId
                  << " has_position=" << (hasPosition ? "true" : "false");
-            if (hasPosition) {
-                cout << " position=(" << posX << ", " << posY << ", " << posZ << ")";
+            if (actionId != 4) {
+                if (hasPosition) cout << " position=(" << posX << ", " << posY << ", " << posZ << ")";
+                cout << "\n";
             }
-            cout << " -- not acted on yet, parsed for diagnosis only\n";
+
+            // open_inventory (6): the player pressed E / the inventory button.
+            // With server-authoritative inventory the client waits for the
+            // server to answer with ContainerOpen -- without it the screen
+            // never opens. (Spectators have no inventory.)
+            if (actionId == 6 && state.gameMode != gm::Spectator)
+                sendContainerOpenInventory(sock, clientAddr, state);
             break;
         }
+
+        case 0x1F: // MobEquipment (31) -- the player picked a hotbar slot
+            handleMobEquipment(state, data);
+            break;
+
+        case 0x22: // BlockPickRequest (34) -- middle-click "pick block"
+            handleBlockPickRequest(sock, clientAddr, state, data, offset);
+            break;
+
+        case 0x2F: // ContainerClose (47) -- the player closed the inventory screen
+            handleContainerClose(sock, clientAddr, state, data, offset);
+            break;
 
         case 0x09: // Text -- inbound chat: validated, rate-limited, broadcast
             handleText(sock, clientAddr, state, data, offset);
@@ -228,6 +279,25 @@ void handleGamePacket(int sock, sockaddr_in clientAddr, ClientState& state, cons
 
         case 0x98: // EmoteList -- the client's equipped emotes; nothing to do
             break;
+
+        case 0x9C: { // PacketViolationWarning -- the client telling us WHICH packet it
+            // thought was malformed and why. Fields: type (zigzag varint),
+            // severity (zigzag varint), violating packet id (zigzag varint),
+            // context (string). This is the most useful message a client can send
+            // when a join silently fails, so print all of it.
+            int32_t vType = readZigZag32(data, offset);
+            int32_t vSeverity = readZigZag32(data, offset);
+            int32_t vPacketId = readZigZag32(data, offset);
+            string vContext = readString(data, offset);
+            cout << "[Bedrock] *** PacketViolationWarning *** type=" << vType
+                 << " (0=PacketMalformed) severity=" << vSeverity
+                 << " (0=Warning 1=FinalWarning 2=TerminatingConnection) packetId=" << vPacketId
+                 << " (0x" << hex << vPacketId << dec << ")\n"
+                 << "[Bedrock] violation context: " << vContext << "\n";
+            if (vPacketId == 123) handlePlaceSoundViolation();
+            if (vPacketId == 86) handleNamedSoundViolation();      // our PlaySound layout was wrong: stop sending it   // our LevelSoundEvent layout was wrong: stop sending it
+            break;
+        }
 
         case 0x138: // ServerboundLoadingScreen -- marks when the client's
             // loading screen starts/ends. No reply needed; useful later as
@@ -276,45 +346,25 @@ void handleGamePacket(int sock, sockaddr_in clientAddr, ClientState& state, cons
 }
 
 void handleBedrockPacket(int sock, sockaddr_in clientAddr, ClientState& state, const vector<uint8_t>& data) {
-    // Real wire layout (confirmed against an actual client's
-    // RequestNetworkSettings frame — fe 06 c1 01 00 00 03 e9):
-    //   data[0]   = 0xFE   (marks this as a Bedrock game packet batch)
-    //   data[1..] = one or more [varint length][packet bytes], now
-    //               real-zlib-compressed as of NetworkSettingsPacket.cpp's
-    //               switch away from CompressionAlgorithm=none (see that
-    //               file's comments for why "none" was abandoned).
+    // Wire layout over NetherNet: `data` is ONE complete, reassembled message
+    // from the client's data channel (segments already joined by
+    // LBNet/NetherNet/NetherNetServer.cpp). It is a batch of
+    // [varint length][packet bytes] entries, with no 0xFE marker (that was a
+    // RakNet-era byte), and no Minecraft-level encryption layer (the DTLS
+    // channel underneath already encrypts everything).
     //
-    // Earlier note (kept for history): two separate attempts at a
-    // compression-algorithm-id-byte convention both regressed real-client
-    // behavior and were reverted. That finding is unrelated to the current
-    // -3 inflate error below, which is about zlib wrapper format, not an
-    // extra id byte.
-    if (data.size() < 2 || data[0] != 0xFE) {
-        cout << "[Bedrock] Malformed batch (missing 0xFE marker)\n";
+    // Compression: before NetworkSettings has been sent the batch is plain;
+    // afterwards it is prefixed with a 1-byte algorithm id (handled below).
+    if (data.empty()) {
+        cout << "[Bedrock] Empty message\n";
         return;
     }
 
-    vector<uint8_t> body(data.begin() + 1, data.end());
+    const vector<uint8_t>& body = data;
 
     vector<uint8_t> decompressed;
     const vector<uint8_t>* payload = &body;
 
-    // Once ServerToClientHandshake has been sent (see HandshakePacket.cpp),
-    // every subsequent batch from this client — starting with its
-    // ClientToServerHandshake reply — arrives AES-256-CFB8 encrypted with
-    // an 8-byte checksum trailer. Per the wiki, packet data is fed to zlib
-    // "after being decrypted if encryption is enabled" -- decrypt first,
-    // THEN decompress, not one or the other. These used to be an if/else,
-    // which silently dropped decompression entirely once encryption turned
-    // on (compression and encryption are both active at the same time for
-    // the rest of a real connection, not mutually exclusive).
-    if (state.encryptionEnabled) {
-        if (!decryptGamePacket(state, body)) {
-            cout << "[Bedrock] Failed to decrypt/verify batch (bad checksum), dropping\n";
-            return;
-        }
-        // body now holds the decrypted batch with the trailer stripped.
-    }
     if (state.compressionEnabled) {
         // Empirically confirmed via packet-logger capture (real bytes,
         // not guessed): decompressing from body[0] fails ("invalid stored
@@ -358,8 +408,20 @@ void handleBedrockPacket(int sock, sockaddr_in clientAddr, ClientState& state, c
             decompressed = std::move(compressedPayload);
         } else {
             if (!zlibDecompress(compressedPayload, decompressed)) {
-                cout << "[Bedrock] Failed to zlib-decompress batch (algoId=" << (int)algoId << ")\n";
-                return;
+                if (algoId != 0 && algoId != 1) {
+                    // The first byte is not a compression id at all (0 = zlib, 1 = snappy, 255 = none).
+                    // That happens when the client rejected our NetworkSettings packet (for example after
+                    // a protocol bump added a field): it then keeps sending PLAIN batches -- starting
+                    // directly with a packet length -- and its only message is usually a
+                    // PacketViolationWarning explaining what it could not read. Parse the batch as plain
+                    // so that message gets printed instead of being thrown away.
+                    cout << "[Bedrock] Batch does not start with a compression id -- the client probably did not "
+                            "accept our NetworkSettings packet. Reading it as a plain batch so its error is shown.\n";
+                    decompressed = body;
+                } else {
+                    cout << "[Bedrock] Failed to zlib-decompress batch (algoId=" << (int)algoId << ")\n";
+                    return;
+                }
             }
         }
         payload = &decompressed;

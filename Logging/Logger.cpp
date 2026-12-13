@@ -4,6 +4,8 @@
 #include <iostream>
 #include <streambuf>
 #include <memory>
+#include <mutex>
+#include <string>
 
 namespace {
 
@@ -17,6 +19,31 @@ public:
         : consoleBuf(consoleBuf), fileBuf(fileBuf) {}
 
 protected:
+#ifdef _WIN32
+    // Windows: hand the console whole lines instead of single bytes. A UTF-8 character (a
+    // gamertag with an accent, an emoji) is several bytes; written one byte at a time to the
+    // console it can be split across separate console writes and come out as "?" / boxes.
+    int overflow(int c) override {
+        if (c == EOF) return !EOF;
+        std::lock_guard<std::mutex> lock(pendingMutex);   // several threads print (signaling, WebRTC)
+        pending.push_back(static_cast<char>(c));
+        int fileResult = fileBuf->sputc(static_cast<char>(c));
+        int consoleResult = 0;
+        if (c == '\n') {
+            consoleResult = flushPending();
+            fileBuf->pubsync();
+        }
+        return (consoleResult == EOF || fileResult == EOF) ? EOF : c;
+    }
+
+    int sync() override {
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        int consoleResult = flushPending();
+        if (consoleResult == 0) consoleResult = consoleBuf->pubsync();
+        int fileResult = fileBuf->pubsync();
+        return (consoleResult == 0 && fileResult == 0) ? 0 : -1;
+    }
+#else
     int overflow(int c) override {
         if (c == EOF) return !EOF;
         int consoleResult = consoleBuf->sputc(static_cast<char>(c));
@@ -40,8 +67,20 @@ protected:
         int fileResult = fileBuf->pubsync();
         return (consoleResult == 0 && fileResult == 0) ? 0 : -1;
     }
+#endif
 
 private:
+#ifdef _WIN32
+    int flushPending() {
+        if (pending.empty()) return 0;
+        std::streamsize n = static_cast<std::streamsize>(pending.size());
+        std::streamsize w = consoleBuf->sputn(pending.data(), n);
+        pending.clear();
+        return w == n ? 0 : EOF;
+    }
+    std::string pending;       // guarded by pendingMutex
+    std::mutex pendingMutex;
+#endif
     std::streambuf* consoleBuf;
     std::streambuf* fileBuf;
 };
@@ -62,6 +101,7 @@ std::streambuf* originalCoutBuf = nullptr;
 // which segfaults.
 void restoreCoutBuf() {
     if (originalCoutBuf) {
+        if (teeBuf) teeBuf->pubsync();  // Windows: a last line without '\n' is still waiting in the tee
         std::cout.rdbuf(originalCoutBuf);
     }
 }

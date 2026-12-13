@@ -1,3 +1,4 @@
+#include "Config.h"
 #include "ResourcePackStackPacket.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
@@ -24,7 +25,7 @@ void sendResourcePacksStack(int sock, sockaddr_in clientAddr, ClientState& state
     // actually running (protocol 2193 == 1.26.51.x here), and must agree
     // with the same field in StartGamePacket.cpp. A stale/mismatched value
     // is a known cause of the client silently rejecting the session.
-    writeString(packet, "1.26.51"); // Base Game Version  
+    writeString(packet, getConfig().gameVersion); // Base Game Version  
   
     // Experiments — per gophertunnel's ResourcePackStack.Marshal(), this
     // uses protocol.SliceUint32Length: a fixed 4-byte little-endian uint32

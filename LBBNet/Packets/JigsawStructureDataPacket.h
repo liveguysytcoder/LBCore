@@ -1,6 +1,5 @@
 #pragma once
-#include <sys/socket.h>
-#include <netinet/in.h>
+#include "../../LBNet/Platform.h"
 #include "../../LBNet/Server/Clients.h"
 
 // Gamepacket id 313 (0x139), JigsawStructureData. Field layout confirmed

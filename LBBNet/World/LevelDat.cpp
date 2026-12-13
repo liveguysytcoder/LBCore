@@ -67,7 +67,7 @@ void writeLevelDat(const string& worldPath, const string& levelName,
     writeNbtIntClassic(body, "SpawnY", spawnY);
     writeNbtIntClassic(body, "SpawnZ", spawnZ);
     writeNbtIntClassic(body, "StorageVersion", kLevelDatStorageVersion);
-    writeNbtIntClassic(body, "NetworkVersion", 2193); // see server.properties' protocol-version
+    writeNbtIntClassic(body, "NetworkVersion", 2225); // see server.properties' protocol-version
     writeNbtLongClassic(body, "Time", 0);
     writeNbtLongClassic(body, "currentTick", 0);
     writeNbtCompoundEndClassic(body);

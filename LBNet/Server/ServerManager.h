@@ -8,6 +8,5 @@ void stopServer();
 
 // Declaration of the function in this file
 int LBStart();
-std::string getServerProperties();
 
 #endif // SERVER_MANAGER_H

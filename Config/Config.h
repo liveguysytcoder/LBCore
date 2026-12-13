@@ -26,8 +26,37 @@ struct ServerConfig {
     std::string levelName = "World";
     std::string gamemode = "Survival";
     int maxPlayers = 10;
-    int protocolVersion = 2193;
-    std::string versionName = "26.51";
+    int protocolVersion = 2259;
+    std::string versionName = "26.70";
+    // Sent as Base Game Version / Game Version in StartGame + ResourcePackStack.
+    // Protocol 2259 is 1.26.70 (preview 24); 2225 covered 26.60 - 26.66. Configurable.
+    std::string gameVersion = "1.26.70";
+
+    // ---- NetherNet transport (replaces RakNet since 26.60) ----
+    // Signaling is plain HTTP over TCP on `port` (above). The game data itself
+    // then flows over WebRTC, which needs UDP. When webrtcPort == webrtcPortEnd
+    // every player shares ONE UDP port (ICE UDP mux) -- easiest to forward.
+    // If they differ, each connection takes a port from that range instead.
+    unsigned short webrtcPort = 19132;
+    unsigned short webrtcPortEnd = 19132;
+    // Public (internet-facing) IPv4 address of this machine. A server behind
+    // NAT only knows its private address, which remote players cannot reach,
+    // so this address is added to the WebRTC answer as an extra candidate.
+    // Leave empty for LAN-only play.
+    std::string publicIp = "";
+
+    // ---- permissions / player data ----
+    // Comma-separated player names (or XUIDs) that are made operators the first
+    // time the server starts with them. Afterwards /op and /deop manage the
+    // list (stored in permissions.json), so removing someone here does nothing.
+    std::string operators = "";
+    // Permission level of players who are not on the list: visitor | member | operator.
+    std::string defaultPermission = "member";
+    // true: every join resets the player to the `gamemode=` default instead of
+    // restoring the mode they had when they left.
+    bool forceGamemode = false;
+    // Seconds between automatic saves of all online players (inventory etc.).
+    int autosaveSeconds = 30;
 
     // Registers the built-in commands (/help /list /pos /version) in
     // AvailableCommands. Set to false to send the original empty command list.

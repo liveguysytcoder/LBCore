@@ -89,6 +89,10 @@ void sendPlayerListAddOf(ClientState& receiver, ClientState& subject, int64_t en
     // an empty string, even for a connection with no real XUID -- match
     // that instead of forwarding an empty subject.xuid.
     writeString(packet, subject.xuid.empty() ? "0" : subject.xuid);
+    // 1.26.50+ (protocol 2225 metadata, dev note ADO:1592908): PlayFab Id MOVED from
+    // SerializedSkin into the PlayerListEntry, right after XBL XUID. Entry order is now:
+    // name, XBL XUID, PlayFab Id, Platform Chat Id, build_platform, skin...
+    writeString(packet, ""); // play_fab_id
     writeString(packet, ""); // platform_chat_id -- none
 
     // build_platform: li32 -- a real capture shows -1 (the documented
@@ -174,7 +178,7 @@ void sendPlayerListAddOf(ClientState& receiver, ClientState& subject, int64_t en
 
     static const vector<uint8_t> kEmptyBuf;
     writeString(packet, skinId);               // skin_id
-    writeString(packet, "");                   // play_fab_id -- not sent in bedrock-protocol's ClientData template; left empty
+    // (play_fab_id used to be written here; removed from SerializedSkin in 1.26.50, see above)
     writeString(packet, skinResourcePack);      // skin_resource_pack
 
     writeSkinImage(packet, skinW, skinH, *skinPixelsPtr);
@@ -209,7 +213,9 @@ void sendPlayerListAddOf(ClientState& receiver, ClientState& subject, int64_t en
     writeBool(packet, true);  // primary_user -- sole account on this connection, not split-screen
     writeBool(packet, true);  // overriding_player_appearance -- this skin should be applied
 
-    writeString(packet, ""); // trusted -- no signature/verification concept implemented yet
+    // TrustedSkinFlag is serialized as a STRING enum in protocol 2225: exactly one of
+    // "unset", "false", "true" (confirmed by the client's own violation message).
+    writeString(packet, "unset");
     writeString(packet, ""); // profile_hash
     // ---- end Skin ----
 

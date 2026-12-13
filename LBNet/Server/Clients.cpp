@@ -7,10 +7,11 @@ using namespace std;
 // Assigns numeric client indices in the order clients first connect.
 uint16_t nextClientIndex = 0;
 
-// Full per-connection RakNet state, keyed by "ip:port".
+// Full per-connection state, keyed by "ip:connId" (see getClientKey()).
 map<string, ClientState> clientStates;
 
 void (*g_onClientRemoved)(ClientState&) = nullptr;
+std::atomic<int> g_clientCount{0};
 
 void forEachClient(const function<void(ClientState&)>& fn) {
     for (auto& kv : clientStates) fn(kv.second);
@@ -34,6 +35,7 @@ ClientState& getOrCreateClient(sockaddr_in clientAddr) {
     state.addr = clientAddr;
     state.entityId = 2 + state.index; // id other clients see (own view is always 1)
     auto result = clientStates.emplace(key, state);
+    g_clientCount = (int)clientStates.size();
     cout << "[Clients] New client " << key << " assigned index " << state.index << "\n";
     return result.first->second;
 }
@@ -49,6 +51,7 @@ void removeClient(sockaddr_in clientAddr) {
         if (g_onClientRemoved && it->second.spawned) g_onClientRemoved(it->second);
         destroyClientEncryption(it->second); // frees sendCipherCtx/recvCipherCtx if set
         clientStates.erase(it);
+        g_clientCount = (int)clientStates.size();
     }
 }
 
@@ -58,9 +61,9 @@ bool isClientConnected(sockaddr_in clientAddr) {
 
 // Non-creating lookup: returns nullptr if this address has no established
 // session, instead of silently creating one. Used for any packet type that
-// should only ever apply to an already-connected client (FrameSets, ACKs,
-// NACKs) so a stray or retransmitted frame from an address that already
-// disconnected doesn't spawn a new phantom client.
+// should only ever apply to an already-connected client (incoming data
+// messages) so a late message from a connection that already closed
+// doesn't spawn a new phantom client.
 ClientState* findExistingClient(sockaddr_in clientAddr) {
     auto it = clientStates.find(getClientKey(clientAddr));
     if (it == clientStates.end()) return nullptr;

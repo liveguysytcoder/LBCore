@@ -22,6 +22,7 @@
 #include "GameRulesChangedPacket.h"
 #include "LevelEventPacket.h"
 #include "SetPlayerGameTypePacket.h"
+#include "GameMode.h"
 #include "UpdatePlayerGameTypePacket.h"
 #include "UpdateAbilitiesPacket.h"
 #include "SetEntityDataPacket.h"
@@ -205,102 +206,51 @@ void sendSpawnSequencePhase2(int sock, sockaddr_in clientAddr, ClientState& stat
     if (state.spawnPhase2Sent) return;
     state.spawnPhase2Sent = true;
 
-    // INTENTIONALLY DISABLED, for a deliberate isolation test.
-    //
-    // CORRECTION to earlier reasoning: I previously said SetLocalPlayerAsInitialised
-    // requires the client to have terrain first. That was wrong, and this
-    // project's own real gophertunnel source PROVES it's wrong: in
-    // minecraft/conn.go, `conn.StartGame()`/`StartGameContext()` blocks
-    // until it receives SetLocalPlayerAsInitialised FROM the client, and
-    // only returns after that. Dragonfly's own chunk-sending code
-    // (session.New() and Session.Spawn(), in server/session/session.go)
-    // is only ever called AFTER conn.StartGameContext() returns --
-    // meaning a real Dragonfly server sends ZERO chunks, ZERO inventory,
-    // and ZERO biome/creative/crafting data before the client sends this
-    // packet. Real Bedrock clients connecting to real Dragonfly servers
-    // still send it anyway, every time. So a real client does NOT need
-    // terrain to send SetLocalPlayerAsInitialised -- whatever it's
-    // actually waiting on must be fully contained in the handshake
-    // packets themselves (StartGame, ItemRegistry, ChunkRadiusUpdated,
-    // PlayStatus, CreativeContent(empty)).
-    //
-    // So: this is a genuine, valid isolation test, not a broken one. If
-    // this build still never receives SetLocalPlayerAsInitialised, the
-    // bug is somewhere in those 7 handshake packets themselves -- not
-    // "missing world data" (there isn't supposed to be any yet).
-    cout << "[Spawn] Reached SetLocalPlayerAsInitialised, released by: " << trigger
-         << ". Phase 2 is OFF for this test -- only the confirmed StartGame -> "
-            "SetLocalPlayerAsInitialised handshake packets were sent before this point.\n";
-    return;
+    // Real Dragonfly source splits into two stages once
+    // SetLocalPlayerAsInitialised unblocks conn.StartGameContext():
+    //   (1) session.go Config.New()
+    //   (2) session.go Session.Spawn()
+    // RESTORED: stage (1) was removed during an earlier bisection test
+    // (isolating stage (2) alone to narrow down a different bug) and that
+    // removal was never reverted afterward -- leaving every real build
+    // since missing the movement-speed attribute, the real (non-empty)
+    // creative inventory, crafting/trim/biome data, and the player-list
+    // entry entirely. Restored here, in Dragonfly's real order.
+    cout << "[Spawn] Phase 2 released by: " << trigger << "\n";
 
-    // Everything below is ordered and sourced directly against Dragonfly's
-    // real Go source (server/server.go's finaliseConn, then
-    // server/session/session.go's Config.New() and Session.Spawn()),
-    // rather than a capture, so this section can be diffed against those
-    // functions again in the future.
-
-    // server.go: finaliseConn(), immediately after conn.StartGameContext()
-    // returns (i.e. right after SetLocalPlayerAsInitialised is handled) --
-    // a second ItemRegistry, empty (custom items only).
-    sendEmptyItemRegistry(sock, clientAddr, state);
-
-    // session.go: Config.New() -- session/world setup, in this exact order.
-    sendBiomeDefinitionList(sock, clientAddr, state);   // sendBiomes() -- the REAL 87-entry one
+    // Stage (1): session.go Config.New(), in this exact order.
+    sendEmptyItemRegistry(sock, clientAddr, state);        // 2nd ItemRegistry (custom items only)
+    sendBiomeDefinitionList(sock, clientAddr, state);      // sendBiomes() -- the real 87-entry one
     sendCreativeContentWithItems(sock, clientAddr, state); // CreativeContent, 2nd time, REAL items now
-    sendCraftingData(sock, clientAddr, state);          // sendRecipes()
-    sendEmptyTrimData(sock, clientAddr, state);         // sendArmourTrimData()
+    sendCraftingData(sock, clientAddr, state);             // sendRecipes()
+    sendEmptyTrimData(sock, clientAddr, state);            // sendArmourTrimData()
     sendUpdateAttributesSpeed(sock, clientAddr, state, 0.1f); // SendSpeed(0.1)
+    sendPlayerListAdd(sock, clientAddr, state);            // this player's own PlayerList entry
 
-    // PlayerList(add) -- not part of Config.New()/Spawn() in the source
-    // directly (that's a multiplayer broadcast mechanism elsewhere), but
-    // kept here: a real Dragonfly capture showed a working server sending
-    // it at this exact point, and it's needed for the client to resolve
-    // its own skin/identity.
-    sendPlayerListAdd(sock, clientAddr, state);
-
-    // session.go: Spawn() -- in this exact order: SendHealth, then
-    // SendExperience, then SendFood (3 DIFFERENT UpdateAttributes calls,
-    // not repeats).
+    // Stage (2): session.go Session.Spawn() -- SendHealth, SendExperience,
+    // SendFood -- 3 DIFFERENT UpdateAttributes
+    // sends, not repeats of the same one.
     sendUpdateAttributesHealth(sock, clientAddr, state, /*health*/20.0f, /*maxHealth*/20.0f, /*absorption*/0.0f);
     sendUpdateAttributesExperience(sock, clientAddr, state, /*level*/0, /*progress*/0.0f);
     sendUpdateAttributesFood(sock, clientAddr, state, /*food*/20, /*saturation*/0.0f, /*exhaustion*/0.0f);
 
-    // REMOVED from here: SetTime, GameRulesChanged, LevelEvent(StopRain/
-    // StopThunder), SetSpawnPosition, UpdatePlayerGameType. Checked
-    // directly against dragonfly's source (grepped every writePacket call
-    // in server/session/*.go): none of these are sent as part of the join
-    // sequence at all. SetTime and UpdatePlayerGameType live in world.go
-    // as separate runtime-triggered functions (called later, when time or
-    // gamemode actually change); GameRulesChanged is a player.go function
-    // for runtime rule changes, not join; SetSpawnPosition
-    // (SendPlayerSpawn) is only sent when a spawn point is actually set
-    // (e.g. sleeping in a bed). Gamerule *defaults* ride inside StartGame
-    // itself (its own Rule Data field), which this project already sends
-    // separately. None of these were wrong to have tried, but they aren't
-    // what a real Dragonfly server sends here.
-
-    // FIXED: this was 64 (blocks) = a 4-chunk radius, but the chunk-send
-    // loop below only ever sends a 3x3 grid (1-chunk radius = 16 blocks)
-    // around spawn. NetworkChunkPublisherUpdate is the server telling the
-    // client "everything within this radius is available now" -- claiming
-    // 64 while only actually publishing 16 worth of terrain meant a real
-    // client would wait for chunks it was promised but that never arrive,
-    // hanging on the loading screen until it gives up and disconnects.
-    // NOTE: this alone turned out not to be enough -- ChunkRadiusUpdated
-    // (sent much earlier, in PacketHandler.cpp) was STILL echoing the
-    // client's full requested radius (e.g. 8) instead of being clamped to
-    // this same number, so the client was told two different, contradictory
-    // things about its view distance. Both are now driven off
-    // kSentChunkRadius (see LevelChunkPacket.h) so they can't disagree
-    // again. If the chunk-send loop below is ever widened to cover more
-    // area, bump kSentChunkRadius and this stays in sync automatically.
-    sendNetworkChunkPublisherUpdate(sock, clientAddr, state, 0, 4, 0, kSentChunkRadius * 16);
+    // chunkLoader.Move(tx, pos) -- queues the player's chunk area to load,
+    // sends NO packet itself. This project's equivalent: mark the player
+    // spawned (below, inside announcePlayerJoined) so streamChunksAround()
+    // -- called from PlayerAuthInputPacket.cpp on every input tick, this
+    // project's closest match to Dragonfly's 20-tick-per-second ticker --
+    // starts sending chunks a few at a time from here on, instead of all
+    // at once. See Multiplayer.cpp for that (rewritten) function; this is
+    // also where the FIRST NetworkChunkPublisherUpdate now comes from,
+    // matching sendChunks() sending it only once the tracked chunk
+    // position changes (which it does, the very first time it runs, from
+    // its unset initial state).
     sendAvailableActorIdentifiers(sock, clientAddr, state); // sendAvailableEntities()
 
-    // session.go: SetGameMode() -- confirmed to call these two together,
-    // in exactly this order (SetPlayerGameType, then UpdateAbilities via
-    // SendAbilities). UpdatePlayerGameType is NOT part of this (see above).
-    sendSetPlayerGameType(sock, clientAddr, state, 1); // creative, matches StartGame's player_gamemode
+    // SetGameMode() -- confirmed to call these two together, in exactly
+    // this order (SetPlayerGameType, then UpdateAbilities via
+    // SendAbilities).
+    sendSetPlayerGameType(sock, clientAddr, state, state.gameMode); // this player's own mode, matches StartGame
     sendUpdateAbilities(sock, clientAddr, state);
 
     // MobEffect would go here (once per active effect) -- skipped, this
@@ -315,54 +265,13 @@ void sendSpawnSequencePhase2(int sock, sockaddr_in clientAddr, ClientState& stat
     sendInventoryContent(sock, clientAddr, state, InventoryWindowId::Armor);
 
     sendJoinMessage(sock, clientAddr, state, state.displayName); // the join chat message
-    // AvailableCommands: kept, even though it's not sent at this exact
-    // point in the source (it's driven by a background/command-registry
-    // mechanism elsewhere) -- sending an empty one here is harmless and
-    // means a client asking for commands gets a well-formed (if empty)
-    // answer instead of nothing.
-    sendAvailableCommands(sock, clientAddr, state);
+    sendAvailableCommands(sock, clientAddr, state); // not part of the real join sequence, kept as a harmless extra
 
-    // Chunk streaming itself starts here too in the real capture (#39),
-    // not pre-spawn — send the spawn chunk plus its immediate neighbors
-    // (real superflat terrain, see LevelChunkPacket.h) now. Bounded by
-    // kSentChunkRadius, same constant ChunkRadiusUpdated and
-    // NetworkChunkPublisherUpdate were clamped to above -- widen that one
-    // constant to send more than a 3x3 patch, don't just change the loop
-    // bounds here in isolation (that's what caused the mismatch bug).
-    //
-    // ADDED: a second SetEntityData right after the FIRST chunk only --
-    // the real capture shows exactly one extra send at that specific
-    // point (immediately after the first level_chunk, not after every
-    // chunk), so this fires once, guarded by a local flag, rather than
-    // once per chunk in the loop below.
-    bool firstChunkSent = false;
-    for (int32_t cx = -kSentChunkRadius; cx <= kSentChunkRadius; cx++) {
-        for (int32_t cz = -kSentChunkRadius; cz <= kSentChunkRadius; cz++) {
-            sendLevelChunk(sock, clientAddr, state, cx, cz);
-            if (!firstChunkSent) {
-                firstChunkSent = true;
-                sendSetEntityData(sock, clientAddr, state);
-            }
-        }
-    }
+    announcePlayerJoined(state); // multiplayer: introduce this player to others (and vice versa); sets state.spawned = true
 
-    // Deliberately NOT sent — each was present in the real capture but
-    // skipped here, because its wire format carries enough risk/
-    // complexity that sending it wrong seemed worse than not sending it
-    // at all (neither looks load-bearing for spawning/rendering; the
-    // rest of the once-skipped duplicates -- the second ItemRegistry,
-    // second CreativeContent, the 3 extra UpdateAttributes, and the extra
-    // SetEntityData after the first chunk -- are NO LONGER skipped, see
-    // above):
-    //   - PlayerList (#17) — carries full skin/geometry data per entry in
-    //     the real capture (5MB+ for one player); tab-list UI only, not
-    //     needed to render the world.
-    //   - A duplicate NetworkChunkPublisherUpdate (#38) — an
-    //     inconsequential repeat in the capture (InventoryContent already
-    //     sends all 4 windows above — inventory, ui, offhand, armor — so
-    //     there's nothing missing there).
-
-    announcePlayerJoined(state); // multiplayer: introduce this player to others (and vice versa)
+    // No chunk-send loop here anymore -- see streamChunksAround() in
+    // Multiplayer.cpp, now called every PlayerAuthInput tick and capped
+    // to a few new chunks per call, instead of a single burst here.
 
     flushGamePackets(sock, clientAddr, state);
 }

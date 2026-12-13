@@ -7,7 +7,7 @@
 <p align="center">A from-scratch Minecraft Bedrock Edition server implementation in C++</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/build-passing-brightgreen">
+  <a href="https://github.com/liveguysytcoder/LBCore/actions/workflows/build.yml"><img src="https://github.com/liveguysytcoder/LBCore/actions/workflows/build.yml/badge.svg?branch=main" alt="Build"></a>
   <img src="https://img.shields.io/badge/minecraft-Bedrock-black">
   <img src="https://img.shields.io/badge/license-MIT-green">
   <img src="https://img.shields.io/badge/C%2B%2B-17-blue">

@@ -1,0 +1,128 @@
+name: Windows diagnostics (manual)
+
+# Extra checks (Ctrl+C, static CRT, compile cost). Normal CI is build.yml.
+# Uses windows-2022 because CMakePresets.json names Visual Studio 2022.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tool versions
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          cmake --version
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" version
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+
+      - name: Configure (installs openssl, zlib, libdatachannel with vcpkg; fetches leveldb-mcpe)
+        shell: pwsh
+        run: |
+          cmake --preset windows-x64-release 2>&1 | Tee-Object -FilePath configure.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Versions that vcpkg installed
+        shell: pwsh
+        run: |
+          Get-ChildItem build\windows-x64-release\vcpkg_installed\vcpkg\info -Filter *.list | ForEach-Object Name
+          Select-String -Path configure.log -Pattern 'libdatachannel:|leveldb-mcpe:|OpenSSL|ZLIB' | ForEach-Object Line
+
+      - name: Put the x64 MSVC tools (cl, dumpbin) on PATH
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^(PATH|INCLUDE|LIB|LIBPATH)=' } | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Time and memory of the big generated data files (cl.exe, /O2 /MT)
+        shell: pwsh
+        run: |
+          foreach ($f in 'ItemRegistryData', 'CreativeItemData', 'BlockPropertiesData') {
+            $base = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+            $min = $base
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process cl.exe -PassThru -NoNewWindow -RedirectStandardOutput "$env:TEMP\$f.out" -RedirectStandardError "$env:TEMP\$f.err" -ArgumentList @(
+              '/nologo','/std:c++17','/EHsc','/O2','/MT','/utf-8','/bigobj','/W3','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
+              '/I.','/ILBBNet/Packets','/c',"LBBNet\Packets\$f.cpp","/Fo$env:TEMP\$f.obj")
+            while (-not $p.HasExited) {
+              $free = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+              if ($free -lt $min) { $min = $free }
+              Start-Sleep -Milliseconds 250
+            }
+            $p.WaitForExit(); $sw.Stop()
+            "{0}: cl exit {1}, {2:n1} s, system RAM used during compile about {3} MB" -f $f, $p.ExitCode, $sw.Elapsed.TotalSeconds, ($base - $min)
+            Get-Content "$env:TEMP\$f.out", "$env:TEMP\$f.err" -ErrorAction SilentlyContinue
+          }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build --preset windows-x64-release --parallel 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Warning / error summary (also in the job summary)
+        if: always()
+        shell: pwsh
+        run: |
+          $own = Select-String -Path build.log -Pattern '(warning|error) (C|LNK|D)\d+' | ForEach-Object Line | Sort-Object -Unique
+          $ours = $own | Where-Object { $_ -notmatch '_deps|vcpkg_installed' }
+          $deps = $own | Where-Object { $_ -match '_deps|vcpkg_installed' }
+          "## Build diagnostics" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          "Own code: $(@($ours).Count) distinct lines, dependencies (leveldb etc.): $(@($deps).Count)" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          "### Own code, by code" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          $ours | ForEach-Object { if ($_ -match '(warning|error) ((C|LNK|D)\d+)') { $Matches[1] + ' ' + $Matches[2] } } | Group-Object | Sort-Object Count -Descending | ForEach-Object { '- {0} x {1}' -f $_.Name, $_.Count } | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          "### Errors (any code)" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          $own | Where-Object { $_ -match ' error ' } | Select-Object -First 40 | ForEach-Object { '    ' + $_ } | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          $ours | Select-Object -First 80
+
+      - name: Unit test (test_itemstack)
+        shell: pwsh
+        run: ctest --preset windows-x64-release
+
+      - name: Smoke test - start, answer, "stop" command
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke_test.ps1 -Mode Stop
+
+      - name: Smoke test - Ctrl+C (experimental, may be flaky on CI)
+        continue-on-error: true
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke_test.ps1 -Mode CtrlC
+
+      - name: Package
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 2>&1 | Tee-Object -FilePath package.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: The exe must not import the VC++ runtime DLLs (static CRT)
+        shell: pwsh
+        run: |
+          $deps = dumpbin /nologo /dependents build\windows-x64-release\Release\LBCore.exe | Select-String '\.dll' | ForEach-Object { $_.Line.Trim() }
+          $deps
+          $bad = $deps | Where-Object { $_ -match '(?i)vcruntime|msvcp|concrt|vccorlib|api-ms-win-crt|ucrtbase|libssl|libcrypto|zlib|datachannel' }
+          if ($bad) { Write-Error ("Unexpected imports: " + ($bad -join ', ')); exit 1 }
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: LBCore-windows-x64
+          path: |
+            dist/LBCore-windows-x64.zip
+            configure.log
+            build.log
+            package.log

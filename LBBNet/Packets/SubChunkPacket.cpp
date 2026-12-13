@@ -45,7 +45,13 @@ void sendSubChunkResponse(int sock, sockaddr_in clientAddr, ClientState& state,
         // byte inside the serialised sub-chunk must be this absolute value.
         const int32_t absY = baseY + static_cast<int32_t>(off.dy);
         vector<uint8_t> subPayload;
-        if (absY == kTerrainSubChunkIndex) appendTerrainSubChunk(subPayload, static_cast<int8_t>(absY));
+        // baseX/baseZ are already chunk coordinates (this function's own
+        // caller works in chunk-space, per SubChunkRequest/SubChunk's real
+        // position semantics) -- appendTerrainSubChunk() now needs them to
+        // look up WorldEdits.h's per-block overrides (broken/placed
+        // blocks), the same way LevelChunkPacket.cpp's own call already
+        // does.
+        if (absY == kTerrainSubChunkIndex) appendTerrainSubChunk(subPayload, static_cast<int8_t>(absY), baseX, baseZ);
         else                               appendEmptySubChunk(subPayload, static_cast<int8_t>(absY));
 
         writeBool(packet, true);                          // rawPayload present

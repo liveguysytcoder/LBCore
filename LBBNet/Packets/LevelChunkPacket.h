@@ -1,8 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <vector>
-#include <sys/socket.h>
-#include <arpa/inet.h>
+#include "../../LBNet/Platform.h"
 #include "../../LBNet/Server/Clients.h"
 
 using namespace std;
@@ -63,7 +62,7 @@ constexpr uint32_t kInlineSubChunkCount     = 5;   // indices -4..0
 // Shared sub-chunk / biome serialisers (also used by SubChunkPacket.cpp).
 // Network format, sub-chunk version 9: [9][storage count][Y index][storages].
 void appendEmptySubChunk(std::vector<uint8_t>& buf, int8_t yIndex);
-void appendTerrainSubChunk(std::vector<uint8_t>& buf, int8_t yIndex);
+void appendTerrainSubChunk(std::vector<uint8_t>& buf, int8_t yIndex, int32_t chunkX, int32_t chunkZ);
 // One full uniform biome storage followed by "same as previous" markers for
 // the rest of the column (kOverworldSubChunkSections storages in total).
 void appendBiomeColumn(std::vector<uint8_t>& buf);

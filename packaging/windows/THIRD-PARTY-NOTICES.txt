@@ -1,0 +1,21 @@
+LBCore for Windows - third-party components linked into LBCore.exe
+
+NOTE: this overview was written by hand. The authoritative license texts are the files in this
+folder that were copied automatically at packaging time (<port>-copyright.txt from vcpkg,
+leveldb-mcpe-LICENSE.txt). If this list and those files disagree, the files win.
+
+  OpenSSL 3.x               Apache License 2.0          (vcpkg port: openssl)
+  zlib                      zlib License                (vcpkg port: zlib)
+  libdatachannel            Mozilla Public License 2.0  (vcpkg port: libdatachannel)
+  libjuice                  Mozilla Public License 2.0  (used by libdatachannel)
+  usrsctp                   BSD 3-Clause                (used by libdatachannel)
+  plog                      Mozilla Public License 2.0  (used by libdatachannel)
+  leveldb / leveldb-mcpe    BSD 3-Clause                (Google leveldb, Mojang's fork)
+  Microsoft Visual C++ runtime, statically linked (x64-windows-static build only):
+                            subject to Microsoft's redistribution terms for the Visual Studio
+                            runtime libraries.
+
+Some of these licenses (MPL 2.0, Apache 2.0, BSD) require that the license text travels with
+binary copies; keep this licenses folder inside the zip when you redistribute it.
+
+LBCore's own license: see LBCore-LICENSE.txt if present in this folder.

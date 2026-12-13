@@ -1,10 +1,9 @@
 #include "NetworkSettingsPacket.h"
-#include "../../LBNet/Packets/FrameSetPacket.h"
+#include "../../LBNet/NetherNet/NetherNetServer.h"
 #include "DataTypeHelper.h"
 #include <iostream>
 #include <vector>
-#include <sys/socket.h>
-#include <arpa/inet.h>
+#include "../../LBNet/Platform.h"
 using namespace std;
 
 void sendNetworkSettings(int sock, sockaddr_in clientAddr, ClientState& state) {
@@ -33,51 +32,27 @@ void sendNetworkSettings(int sock, sockaddr_in clientAddr, ClientState& state) {
     writeBool(packet, false);
     writeUByte(packet, 0);
     writeFloat(packet, 0.0f);
+    // NEW in protocol 2259 (1.26.70): "SCTP Recovery Profile" (uint8 enum: 0 Default, 1 Fast, 2 Balanced)
+    // appended to NetworkSettings. Without this byte the 2259 client cannot read the packet, reports
+    // "BinaryStream read() overflow" in a PacketViolationWarning and drops the connection.
+    writeUByte(packet, 0);        // SCTP Recovery Profile = Default
 
-    // Layer 2: game packet batch wrapper.
-    //
-    // Correction: an earlier pass at this file inserted an extra
-    // "compression id" byte here based on a misreading of the wiki's WIP
-    // Compression section. Captured traffic from a real client proves that's
-    // wrong — its RequestNetworkSettings frame is exactly
-    // `0xFE | varint(length) | packetBytes`, with no id byte at all. The
-    // negotiated compression algorithm (from NetworkSettings) applies to the
-    // whole connection from then on; it isn't re-signalled per batch on the
-    // wire. Since we always negotiate "none", the packet bytes go out as-is;
-    // see Compression.h/.cpp for when a real algorithm needs to be applied.
+    // Layer 2: batch wrapper. This reply goes out BEFORE compression is
+    // active, so it is just varint(length) + packet -- no algorithm-id byte.
+    // Over NetherNet there is also no 0xFE marker in front (that byte was a
+    // RakNet-era convention).
     vector<uint8_t> payload;
-    payload.push_back(0xFE);
     writeVarInt(payload, (uint32_t)packet.size());
     payload.insert(payload.end(), packet.begin(), packet.end());
 
     printNetworkSettingsLayers(packet, payload);
 
-    Frame frame;
-    frame.Reliability     = 3;
-    frame.isSplit         = false;
-    frame.reliableIndex   = state.nextReliableIndex++;
-    frame.orderingIndex   = state.nextOrderingIndex++;
-    frame.orderingChannel = 0;
-    frame.buffer          = payload;
-
-    FrameSetPacket wrapper;
-    wrapper.flags          = 0x84;
-    wrapper.sequenceNumber = state.nextSeqNum++;
-    wrapper.frames.push_back(frame);
-
-    printEncodedFrameSetPacket(wrapper);
-
-    vector<uint8_t> encoded = encodeFrameSetPacket(wrapper);
-    state.sentPackets[wrapper.sequenceNumber] = encoded;
-
-    sendto(sock, encoded.data(), encoded.size(), 0,
-           (sockaddr*)&clientAddr, sizeof(clientAddr));
-
-    cout << "Sent NetworkSettings(" << encoded.size() << " bytes)\n";
-    cout << "Buffer (hex):\n  ";
-    for (size_t i = 0; i < encoded.size(); i++)
-        printf("%02x ", encoded[i]);
-    printf("\n");
+    (void)sock;
+    if (!nethernet::nethernetSend(nethernet::addrToConnId(clientAddr), payload)) {
+        cout << "[NetworkSettings] send failed - connection is gone\n";
+        return;
+    }
+    cout << "Sent NetworkSettings(" << payload.size() << " bytes)\n";
 
     // Bedrock's compression negotiation is server-decided and takes effect
     // immediately for every batch after this one -- there's no ack from the
@@ -109,14 +84,14 @@ void printNetworkSettingsLayers(const vector<uint8_t>& packet, const vector<uint
     cout << "  ClientThrottleEnabled:   " << (packet[headerOffset + 4] ? "true" : "false") << "\n";
     cout << "  ClientThrottleThreshold: " << (int)packet[headerOffset + 5] << "\n";
     cout << "  ClientThrottleScalar:    " << (*(float*)(packet.data() + headerOffset + 6)) << "\n";
+    cout << "  SctpRecoveryProfile:     " << (int)packet[headerOffset + 10] << "\n";
     cout << "  Size: " << packet.size() << " bytes\n";
     cout << "===========================================\n";
 
     // Layer 2 — read real values from payload bytes.
-    // payload[0]      = 0xFE marker
-    // payload[1..n]   = VarInt length of the packet that follows
+    // payload[0..n]   = VarInt length of the packet that follows
     // payload[n+1..]  = packet bytes
-    size_t offset = 1; // skip 0xFE
+    size_t offset = 0;
     uint32_t varlen = 0;
     int shift = 0;
     while (offset < payload.size()) {
@@ -129,7 +104,6 @@ void printNetworkSettingsLayers(const vector<uint8_t>& packet, const vector<uint
     cout << "===========================================\n";
     cout << "Batch Wrapper (Layer 2)\n";
     cout << "===========================================\n";
-    cout << "  Batch Marker:           0x" << hex << (int)payload[0] << dec << "\n";
     cout << "  Packet Length (VarInt): " << varlen << "\n";
     cout << "  Total Size:             " << payload.size() << " bytes\n";
     cout << "===========================================\n";

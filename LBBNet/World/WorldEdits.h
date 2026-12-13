@@ -1,0 +1,38 @@
+#pragma once
+#include <map>
+#include <tuple>
+#include <string>
+#include <cstdint>
+
+using namespace std;
+
+// ---------------------------------------------------------------------------
+// Every block a player has broken or placed, keyed by absolute block
+// coordinates. Each edit now stores BOTH the block name and its exact network
+// block hash (runtime id) -- the hash is what carries the full block state
+// (stairs direction, log axis, slab half, ...), the name alone cannot.
+//
+// Edits are persisted to worlds/<level>/block_edits.bin (append-only log, loaded
+// by loadBlockEdits() at startup) so builds survive a restart.
+// ---------------------------------------------------------------------------
+struct BlockEdit { string name; int32_t hash; };
+extern map<tuple<int32_t, int32_t, int32_t>, BlockEdit> g_blockEdits;
+
+// Hash of `name` with its default states (bedrock needs infiniburn_bit=0).
+int32_t defaultBlockHash(const string& name);
+
+// Record a block with an explicit hash (placing a state-carrying block).
+void recordBlockEdit(int32_t x, int32_t y, int32_t z, const string& blockName, int32_t hash);
+// Record a block with default states (breaking -> "minecraft:air").
+void recordBlockEdit(int32_t x, int32_t y, int32_t z, const string& blockName);
+
+bool blockEditAt(int32_t x, int32_t y, int32_t z, string& outName);
+bool blockEditAt(int32_t x, int32_t y, int32_t z, string& outName, int32_t& outHash);
+bool chunkHasEdits(int32_t chunkX, int32_t chunkZ);
+
+// The block really at (x,y,z): an edit, else the default superflat terrain.
+string trueBlockAt(int32_t x, int32_t y, int32_t z);
+int32_t trueBlockHashAt(int32_t x, int32_t y, int32_t z);
+
+// Persistence. Call once at startup after the world folder exists.
+void loadBlockEdits(const string& worldPath);

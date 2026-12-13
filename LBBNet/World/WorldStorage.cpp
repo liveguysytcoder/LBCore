@@ -1,7 +1,7 @@
 #include "WorldStorage.h"
 #include "LevelDat.h"
+#include "../Server/FileUtil.h"
 #include <leveldb/c.h>
-#include <sys/stat.h>
 #include <fstream>
 #include <iostream>
 #include <cstring>
@@ -21,32 +21,6 @@ string chunkKey(int32_t chunkX, int32_t chunkZ) {
     return "chunk:" + to_string(chunkX) + ":" + to_string(chunkZ);
 }
 
-bool directoryExists(const string& path) {
-    struct stat st;
-    return stat(path.c_str(), &st) == 0 && (st.st_mode & S_IFDIR);
-}
-
-// Creates `path` AND any missing parent directories (i.e. "mkdir -p"),
-// since a world now lives at "worlds/<levelName>" — a single mkdir()
-// call fails if "worlds" itself doesn't exist yet, which it won't on a
-// truly first run.
-void makeDirectory(const string& path) {
-    string partial;
-    size_t pos = 0;
-
-    while (pos <= path.size()) {
-        size_t next = path.find('/', pos);
-        if (next == string::npos) next = path.size();
-
-        partial = path.substr(0, next);
-        if (!partial.empty() && !directoryExists(partial)) {
-            mkdir(partial.c_str(), 0755);
-        }
-
-        pos = next + 1;
-    }
-}
-
 } // namespace
 
 bool worldFolderExists(const string& worldPath) {
@@ -61,7 +35,7 @@ void openOrCreateWorld(const string& worldPath, const string& levelName,
     if (!alreadyExists) {
         cout << "[WorldStorage] No world found at \"" << worldPath
              << "\" -- generating a fresh one\n";
-        if (!directoryExists(worldPath)) makeDirectory(worldPath);
+        makeDirs(worldPath);
         writeLevelDat(worldPath, levelName, spawnX, spawnY, spawnZ);
     } else {
         cout << "[WorldStorage] Found existing world at \"" << worldPath

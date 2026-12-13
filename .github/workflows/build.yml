@@ -1,0 +1,103 @@
+name: Build
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies (apt)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git curl libssl-dev zlib1g-dev
+
+      - name: Prepare caches
+        id: prep
+        shell: bash
+        run: |
+          mkdir -p .vcpkg-cache
+          echo "image=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fetched sources
+        id: deps-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/ci_fetch_deps.sh') }}
+
+      - name: Fetch sources
+        shell: bash
+        run: bash scripts/ci_fetch_deps.sh leveldb ${{ runner.os == 'Linux' && 'libdatachannel' || '' }}
+
+      - name: Save fetched sources
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ steps.prep.outputs.image }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-
+
+      - name: Configure
+        shell: bash
+        run: bash scripts/ci_configure_build.sh configure
+
+      - name: Save vcpkg binary cache
+        if: runner.os == 'Windows' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: Build
+        shell: bash
+        run: bash scripts/ci_configure_build.sh build
+
+      - name: Test (ctest)
+        shell: bash
+        run: ctest --test-dir build -C Release --output-on-failure 2>&1 | tee logs/3-ctest.log
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/smoke_test.sh build/LBCore 2>&1 | tee logs/4-smoke.log
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke_test.ps1 -Exe build\Release\LBCore.exe -Mode Stop 2>&1 | Tee-Object -FilePath logs\4-smoke.log
+          exit $LASTEXITCODE
+
+      - name: SHOW ERRORS (paste this back)
+        if: failure()
+        shell: bash
+        env:
+          JOB_LABEL: ${{ matrix.os }}
+        run: bash scripts/ci_show_errors.sh
