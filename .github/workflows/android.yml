@@ -40,7 +40,7 @@ jobs:
           git clone --depth 1 --branch "$OPENSSL_TAG" https://github.com/openssl/openssl.git "$RUNNER_TEMP/openssl-src"
           cd "$RUNNER_TEMP/openssl-src"
           ./Configure android-arm64 -D__ANDROID_API__="$ANDROID_API" \
-            no-shared no-tests no-docs no-apps \
+            no-shared no-tests \
             --prefix="$RUNNER_TEMP/openssl-android" --libdir=lib
           make -j"$(nproc)" build_libs
           make install_dev
