@@ -108,6 +108,9 @@ try {
     # 3. stop
     if (-not $p.HasExited) {
         if ($Mode -eq 'Stop') {
+            # Windows PowerShell 5.1 can put a UTF-8 BOM in front of the first text it sends.
+            # An empty line first takes the BOM, so "stop" arrives clean.
+            $p.StandardInput.WriteLine('')
             $p.StandardInput.WriteLine('stop')
             $p.StandardInput.Flush()
         } else {
@@ -130,6 +133,11 @@ finally {
         Write-Host '--- server console output ---'
         if ($outTask.IsCompleted) { Write-Host $outTask.Result }
         if ($errTask.IsCompleted) { Write-Host $errTask.Result }
+        $logFile = Join-Path $exeDir 'lbcore.log.txt'
+        if (Test-Path -LiteralPath $logFile) {
+            Write-Host '--- lbcore.log.txt ---'
+            Get-Content -LiteralPath $logFile -Encoding UTF8 -Tail 15 | ForEach-Object { Write-Host $_ }
+        }
         Write-Host ("(files left in {0})" -f $base)
     } else {
         Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
