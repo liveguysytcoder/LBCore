@@ -320,16 +320,16 @@ static void testBudgetAndLoading(ClientState& p) {
     settle(30000);
 
     // unloaded chunk: nothing moves until a player has the chunk
-    ClientState far; far.spawned = true; far.entityId = 9;
+    ClientState farClient; farClient.spawned = true; farClient.entityId = 9;
     const auto saved = p.sentChunks;
     p.sentChunks.clear();
-    g_clients.push_back(&far);
+    g_clients.push_back(&farClient);
     putWater(500, 4, 500);
     runFor(600);
     CHECK(isAir(501, 4, 500));
-    far.sentChunks.insert({500 >> 4, 500 >> 4});
-    far.sentChunks.insert({(500 >> 4) + 1, 500 >> 4});
-    far.sentChunks.insert({(500 >> 4) - 1, 500 >> 4});
+    farClient.sentChunks.insert({500 >> 4, 500 >> 4});
+    farClient.sentChunks.insert({(500 >> 4) + 1, 500 >> 4});
+    farClient.sentChunks.insert({(500 >> 4) - 1, 500 >> 4});
     runFor(2500);                                           // parked work is looked at once a second
     settle(8000);
     CHECK(amountAt(501, 4, 500) == 7);

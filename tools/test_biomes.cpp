@@ -237,9 +237,9 @@ static void synthetic(const fs::path& dir) {
     CHECK(decodeNetwork(out, g));
     for (auto& s : g) for (int id : s) if (id != 1 && id != 24) { CHECK(false); break; }
     CHECK(importedBiomeAt(112, 0, 0) == -1);                      // biome record alone is not a chunk
-    vector<pair<int32_t, int32_t>> near;
-    importedNearestChunks(0, 0, 100, near);
-    CHECK(near.size() == 9 && find(near.begin(), near.end(), make_pair(7, 0)) == near.end());
+    vector<pair<int32_t, int32_t>> nearChunks;
+    importedNearestChunks(0, 0, 100, nearChunks);
+    CHECK(nearChunks.size() == 9 && find(nearChunks.begin(), nearChunks.end(), make_pair(7, 0)) == nearChunks.end());
     CHECK(importedBiomeAt(128, 0, 0) == 35 && importedBiomeAt(128, 20, 0) == 35 && importedBiomeAt(128, 400, 15) == -1);
     out.clear(); appendImportedBiomes(out, 8, 0);
     CHECK(decodeNetwork(out, g));

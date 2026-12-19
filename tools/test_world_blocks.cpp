@@ -54,7 +54,8 @@ void queueGamePacket(ClientState&, const vector<uint8_t>& pk) {
 void flushGamePackets(int, sockaddr_in, ClientState&) {}
 void broadcastPoseIfChanged(ClientState&) {}
 void handleRespawnRequest(int, sockaddr_in, ClientState&) {}
-const ServerConfig& getConfig() { static ServerConfig c; return c; }
+// Lobby protection is on by default and would refuse every break/place of this non-operator test player.
+const ServerConfig& getConfig() { static ServerConfig c = [] { ServerConfig x; x.lobbyProtection = false; return x; }(); return c; }
 void applyBlockAction(ClientState& state, int32_t actionType, int32_t bx, int32_t by, int32_t bz, int32_t face);
 
 static int failures = 0;
@@ -205,8 +206,8 @@ static void testBreakAndPlace() {
     handleItemUse(0, sockaddr_in{}, p, tx);
     CHECK(trueBlockAt(51, 4, 55) == "minecraft:stone");
     CHECK(p.mainInventory[0].count == 2);
-    ItemUseTx far = tx; far.bx = 90; far.bz = 90;
-    handleItemUse(0, sockaddr_in{}, p, far);
+    ItemUseTx farTx = tx; farTx.bx = 90; farTx.bz = 90;
+    handleItemUse(0, sockaddr_in{}, p, farTx);
     CHECK(trueBlockAt(90, 4, 90) == "minecraft:air");
 
     // gravity: sand placed in the air falls onto the ground; sand on a block falls when that block is broken

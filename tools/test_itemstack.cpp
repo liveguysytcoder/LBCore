@@ -31,7 +31,8 @@ int main() {
         bool ok = decoded && slot >= 0 && g_last.size() > 3 && g_last[3] == 0;
         if (decoded) dec++;
         if (ok) pass++; else fail++;
-        if (!ok || pass <= 3) if (!ok) cout << "vector: " << hx << "\n"; cout << (ok ? "PASS" : "FAIL") << " slot=" << slot << " item=" << (slot >= 0 ? st.mainInventory[slot].name : "-")
+        if (!ok) cout << "vector: " << hx << "\n";
+        cout << (ok ? "PASS" : "FAIL") << " slot=" << slot << " item=" << (slot >= 0 ? st.mainInventory[slot].name : "-")
              << " x" << (slot >= 0 ? (int)st.mainInventory[slot].count : 0) << " result=" << (g_last.size() > 3 ? (int)g_last[3] : -1) << "\n";
     }
     cout << dec << " of " << (pass + fail) << " requests decoded, " << pass << " put an item into the inventory\n";
