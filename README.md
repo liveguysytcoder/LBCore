@@ -34,14 +34,6 @@ Supporting components include:
 - **Compression** — packet compression (via zlib)
 - **Logging** — a simple tee logger that mirrors console output to a log file per run
 
-## Screenshot
-
-<p align="center">
-  <img src="screenshot.jpg" alt="LBCore server running with a connected client" width="700">
-</p>
-
-<p align="center"><i>A real Bedrock client connected to LBCore, standing in a server-generated void world.</i></p>
-
 ## Status
 
 This is an active, work-in-progress reimplementation of the Bedrock protocol — expect missing features and breaking changes as packet coverage expands.
