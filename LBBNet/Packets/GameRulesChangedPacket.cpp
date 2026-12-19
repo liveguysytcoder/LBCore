@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendGameRulesChanged(int sock, sockaddr_in clientAddr, ClientState& state,
+void sendGameRulesChanged(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state,
                            const string& name, bool editable, bool value) {
     vector<uint8_t> packet;
     writeVarInt(packet, 72);

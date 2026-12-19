@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendSetSpawnPosition(int sock, sockaddr_in clientAddr, ClientState& state,
+void sendSetSpawnPosition(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state,
                            SpawnPositionType type,
                            int32_t x, int32_t y, int32_t z,
                            int32_t dimension) {

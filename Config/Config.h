@@ -24,6 +24,11 @@ struct ServerConfig {
     // convention of one top-level "worlds" directory holding every
     // world, rather than dumping world folders next to the executable.
     std::string levelName = "World";
+    // A .mcworld file or extracted world folder to serve. Read only; never modified.
+    std::string importWorld = "";
+    // Show the item frames' items, paintings and armor stands of an imported map. Switch off if a
+    // client ever has trouble with them; the rest of the map is unaffected.
+    bool mapEntities = true;
     std::string gamemode = "Survival";
     int maxPlayers = 10;
     int protocolVersion = 2259;
@@ -57,6 +62,22 @@ struct ServerConfig {
     bool forceGamemode = false;
     // Seconds between automatic saves of all online players (inventory etc.).
     int autosaveSeconds = 30;
+
+    // Lobby protection: players who are not operators cannot break or place blocks, use containers
+    // or change/damage decorations. Operators are never restricted. See LBBNet/Server/Protection.h.
+    bool lobbyProtection = true;
+
+    // Survival rules. damage=false: nobody takes damage or loses hunger (lobbies); pvp=false: players cannot
+    // hurt each other. /kill still works. keep-inventory: a player who dies keeps the inventory.
+    // See LBBNet/Server/Survival.h.
+    bool damage = true;
+    bool pvp = true;
+    bool keepInventory = false;
+
+    // Vanilla water and lava (flow, infinite water, obsidian, waterlogging, buckets). See docs/LIQUIDS.md.
+    bool liquidFlow = true;
+    // Most flow updates per game tick; the rest wait for the next tick. Lower it if the phone lags.
+    int liquidUpdatesPerTick = 32;
 
     // Registers the built-in commands (/help /list /pos /version) in
     // AvailableCommands. Set to false to send the original empty command list.

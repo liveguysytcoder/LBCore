@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendSetEntityData(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendSetEntityData(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     vector<uint8_t> packet;
     writeVarInt(packet, 39); // SetActorData/SetEntityData (0x27) -- per
                               // PocketMine-MP's current ProtocolInfo.php.
@@ -27,8 +27,9 @@ void sendSetEntityData(int sock, sockaddr_in clientAddr, ClientState& state) {
     flags |= (1LL << 49);   // HAS_GRAVITY
     if (state.isSneaking)  flags |= (1LL << 1);
     if (state.isSprinting) flags |= (1LL << 3);
+    if (state.vit.fireTicks > 0) flags |= (1LL << 0);   // OnFire
 
-    writeVarInt(packet, 1);          // Metadata: array count = 1
+    writeVarInt(packet, 2);          // Metadata: array count = 2 (flags, air supply)
     writeVarInt(packet, 0);          //   key  = 0 (EntityDataKeyFlags)
     writeVarInt(packet, 7);          //   variant index (control value) = 7 (int64)
     writeUByte(packet, 7);           //   payload "Type" field (uint8 enum, protocol 2168+) = 7 (int64)
@@ -37,10 +38,14 @@ void sendSetEntityData(int sock, sockaddr_in clientAddr, ClientState& state) {
     // made the client read the first byte of the value (0x80) as the Type ->
     // "invalid enum value".
     writeZigZag64(packet, flags);    //   value (zigzag varint64)
+    writeVarInt(packet, 7);          //   key  = 7 (AirSupply): the bubbles above the hunger bar
+    writeVarInt(packet, 1);          //   variant index = 1 (int16)
+    writeUByte(packet, 1);           //   payload "Type" field = 1 (int16), as above
+    writeShort(packet, (int16_t)state.vit.airSupply);
     writeVarInt(packet, 0);   // PropertiesInt: array count = 0
     writeVarInt(packet, 0);   // PropertiesFloat: array count = 0
     writeVarInt64(packet, 0); // Tick
 
     queueGamePacket(state, packet);
-    cout << "[Bedrock] Sent SetEntityData (flags)\n";
+    cout << "[Bedrock] Sent SetEntityData (flags, air " << state.vit.airSupply << ")\n";
 }

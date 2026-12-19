@@ -12,3 +12,5 @@ The full license texts are copied into the `licenses/` folder of each release ar
 | plog | MIT | Part of libdatachannel |
 | leveldb-mcpe (Google leveldb, Mojang's fork) | BSD 3-Clause | Linked into the binary |
 | Microsoft Visual C++ runtime | Microsoft redistribution terms | Windows only, linked into the exe |
+| CloudburstMC/Data (block palette) | Apache 2.0 | Block names and states compiled into `BlockSchemaData.cpp` |
+| pmmp/BedrockBlockUpgradeSchema | CC0 1.0 | Old-version upgrade rules compiled into `BlockSchemaData.cpp` |

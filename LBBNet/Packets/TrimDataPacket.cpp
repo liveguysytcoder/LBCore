@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendEmptyTrimData(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendEmptyTrimData(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     vector<uint8_t> packet;
     writeVarInt(packet, 302);
     writeVarInt(packet, 0); // patterns: array count = 0

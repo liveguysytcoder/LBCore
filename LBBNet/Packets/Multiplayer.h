@@ -47,3 +47,7 @@ void streamChunksAround(int sock, sockaddr_in addr, ClientState& state);
 
 // Inbound Animate (arm swing): parsed and forwarded to the other players.
 void handleAnimate(ClientState& state, const vector<uint8_t>& data, size_t& offset);
+
+// Dimension change: remove the player from those it leaves behind / introduce it and the players there.
+void hideFromDimension(ClientState& mover);   // call while mover.dimension is still the old one
+void showInDimension(ClientState& mover);     // call after it was changed; queues for mover

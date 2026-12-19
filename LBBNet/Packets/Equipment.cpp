@@ -48,7 +48,8 @@ void broadcastEquipment(ClientState& me) {
     writeEmptyStackDescriptor(armor);           // body armor slot (horse/wolf armor) -- none for players
 
     ClientState* self = &me;
-    forEachClient([&](ClientState& c) {
+    DimensionScope scope(me.dimension);
+    forEachViewer([&](ClientState& c) {
         if (&c == self || !c.spawned) return;
         queueGamePacket(c, held);
         queueGamePacket(c, armor);

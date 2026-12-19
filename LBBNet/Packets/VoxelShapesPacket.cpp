@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendVoxelShapes(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendVoxelShapes(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     // Gamepacket header (varint) for VoxelShapes = 337 (0x151).
     //
     // Field layout, per the protocol doc, in order:

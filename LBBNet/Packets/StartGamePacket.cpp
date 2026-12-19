@@ -9,6 +9,8 @@
 #include "CreativeContentPacket.h"
 #include "CraftingDataPacket.h"
 #include "SetSpawnPositionPacket.h"
+#include "../World/SpawnPoint.h"
+#include "../World/ImportedWorld.h"
 #include "UpdateAttributesPacket.h"
 #include <iostream>
 
@@ -100,9 +102,12 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
         writeFloat(packet, state.savedY);
         writeFloat(packet, state.savedZ);
     } else {
-        writeFloat(packet, 0.0f);
-        writeFloat(packet, 4.0f + 1.62f);
-        writeFloat(packet, 0.0f);
+        // level.dat's spawn (or the nearest safe spot, see SpawnPoint.h): centre of the block, eyes 1.62 above the feet.
+        float fx, fy, fz;
+        worldSpawnFeet(fx, fy, fz);
+        writeFloat(packet, fx);
+        writeFloat(packet, fy + 1.62f);
+        writeFloat(packet, fz);
     }
 
     // ── 4: Rotation (Vec2: float x, y) ──────────────────────────────────
@@ -116,7 +121,7 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
         // 1: Spawn Settings (SpawnSettings)
         writeShort(packet, static_cast<int16_t>(SpawnBiomeType::Default)); // 0: Spawn Biome Type
         writeString(packet, "");                                          // 1: User Defined Biome Name
-        writeZigZag32(packet, 0);                                         // 2: Dimension (0 = Overworld)
+        writeZigZag32(packet, state.dimension);                           // 2: Dimension (0 = Overworld, 1 = Nether)
 
         writeZigZag32(packet, static_cast<int32_t>(GeneratorType::Overworld)); // 2: Generator Type
         writeZigZag32(packet, state.gameMode);                                 // 3: Game Type (this player's own mode)
@@ -131,9 +136,13 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
         // incomplete search snippet) wrongly "corrected" this to
         // UBlockPos/unsigned-Y. Reverted back to all-zigzag, which is what
         // this project actually had originally.
-        writeZigZag32(packet, 0);
-        writeZigZag32(packet, 4);
-        writeZigZag32(packet, 0);
+        {
+            int32_t wx, wy, wz;
+            worldSpawn(wx, wy, wz);
+            writeZigZag32(packet, wx);
+            writeZigZag32(packet, wy);
+            writeZigZag32(packet, wz);
+        }
 
         writeBool(packet, true);  // 7: Achievements Disabled (reference sends true)
         writeZigZag32(packet, static_cast<int32_t>(EditorWorldType::NonEditor)); // 8: Editor World Type

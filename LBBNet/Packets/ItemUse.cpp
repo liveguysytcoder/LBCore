@@ -1,17 +1,22 @@
 #include "ItemUse.h"
 #include "BlockSounds.h"
+#include "Bucket.h"
+#include "ChestView.h"
 #include "DataTypeHelper.h"
 #include "BlockPlacement.h"
 #include "UpdateBlockBroadcast.h"
 #include "ReachCheck.h"
 #include "GameMode.h"
+#include "../Server/Protection.h"
 #include "CreativeItemData.h"
 #include "ItemLookup.h"
 #include "InventoryActions.h"
 #include "Equipment.h"
 #include "GamePacketSender.h"
+#include "InventoryContentPacket.h"
 #include "../../LBNet/Server/Server.h"
 #include "../World/WorldEdits.h"
+#include "../World/WorldState.h"
 #include "../World/Gravity.h"
 #include <cmath>
 #include <stdexcept>
@@ -99,16 +104,22 @@ bool g_placeSoundsEnabled = true;
     writeBool(packet, false);          // Is Global
     writeInt64(packet, -1);            // Actor Unique Id
     writeBool(packet, false);          // Fire At Position: not present (optional)
-    forEachClient([&](ClientState& c) {
+    forEachViewer([&](ClientState& c) {
         if (!c.spawned) return;
         queueGamePacket(c, packet);
         flushGamePackets(serverSocket, c.addr, c);
     });
 }
 
-void revert(ClientState& s, int32_t x, int32_t y, int32_t z) {
-    std::cout << "[PlaceDebug] reverted placement at (" << x << ", " << y << ", " << z << "), block there: " << trueBlockAt(x, y, z) << "\n";
-    sendUpdateBlockTo(s, x, y, z, trueBlockHashAt(x, y, z));
+// The client predicts a placement (block appears, one item leaves the hand) before the server answers. When the server
+// refuses, BOTH have to be undone: the two cells the client may have changed, and the held stack. Restoring only the
+// block left the client with an empty hand while the server still had the item ("gravel appears out of nowhere").
+void rejectPlacement(int sock, sockaddr_in clientAddr, ClientState& s, const ItemUseTx& tx, int32_t nx, int32_t ny, int32_t nz) {
+    std::cout << "[PlaceDebug] reverted placement at (" << nx << ", " << ny << ", " << nz << "), block there: " << trueBlockAt(nx, ny, nz) << "\n";
+    sendUpdateBlockTo(s, tx.bx, tx.by, tx.bz, trueBlockHashAt(tx.bx, tx.by, tx.bz));
+    sendUpdateBlockTo(s, nx, ny, nz, trueBlockHashAt(nx, ny, nz));
+    const uint8_t sel = s.selectedHotbarSlot < 9 ? s.selectedHotbarSlot : 0;
+    sendInventorySlot(sock, clientAddr, s, InventoryWindowId::Inventory, sel, s.mainInventory[sel]);
 }
 }  // namespace
 
@@ -124,17 +135,55 @@ bool readItemUseTransaction(const vector<uint8_t>& d, size_t& off, bool standalo
 void handleItemUse(int sock, sockaddr_in clientAddr, ClientState& state, const ItemUseTx& tx) {
     std::cout << "[PlaceDebug] use action=" << tx.actionType << " trigger=" << (int)tx.trigger << " face=" << (int)tx.face
               << " block=(" << tx.bx << ", " << tx.by << ", " << tx.bz << ")\n";
+    if (state.vit.dead) return;                                     // on the death screen
     if (tx.actionType != 0 && tx.actionType != 1) return;           // only "place" / "use"
     if (tx.hotbarSlot >= 0 && tx.hotbarSlot < 9) state.selectedHotbarSlot = (uint8_t)tx.hotbarSlot;
     const uint8_t sel = state.selectedHotbarSlot < 9 ? state.selectedHotbarSlot : 0;
     ClientState::ItemStackSlot& held = state.mainInventory[sel];
 
-    string name = held.count ? held.name : itemNameForNetworkId(tx.heldId);   // server inventory is authoritative
-    if (name.empty()) { std::cout << "[PlaceDebug] dropped: no item in hand\n"; return; }
+    // The cell next to the clicked face: where the client predicts the new block.
+    int32_t nx = tx.bx, ny = tx.by, nz = tx.bz;
+    switch (tx.face) {
+        case 0: ny--; break; case 1: ny++; break; case 2: nz--; break;
+        case 3: nz++; break; case 4: nx--; break; case 5: nx++; break; default: break;
+    }
+
+    // Lobby protection: right-clicking a container (chest, furnace, ...) or a decoration (item frame, sign, ...)
+    // is for operators only. Sneaking with something in hand skips the block's own use and places instead,
+    // which is guarded below like any placement. A refusal puts back what the client may have shown.
+    if (tx.actionType == 0 && !(state.isSneaking && held.count)) {
+        const string clicked = trueBlockAt(tx.bx, tx.by, tx.bz);
+        const protect::BlockUse use = protect::classifyBlockUse(clicked);
+        if (use != protect::BlockUse::None &&
+            !protect::guard(state, protect::actionForBlockUse(use), clicked)) {
+            rejectPlacement(sock, clientAddr, state, tx, nx, ny, nz);
+            return;
+        }
+    }
+
+    // Clicking a map chest opens it; sneaking with something in hand places a block instead.
+    if (tx.actionType == 0 && !(state.isSneaking && held.count) && withinReach(state, tx.bx, tx.by, tx.bz) &&
+        openImportedChest(sock, clientAddr, state, tx.bx, tx.by, tx.bz))
+        return;
+
+    // Server inventory is authoritative. Only creative may fall back to the client's claim: in survival a spam-clicking
+    // client keeps sending "I hold gravel" after the server's stack is used up, which placed free blocks.
+    string name = held.count ? held.name : (gm::isCreative(state.gameMode) ? itemNameForNetworkId(tx.heldId) : string());
+
+    const auto reject = [&]() { rejectPlacement(sock, clientAddr, state, tx, nx, ny, nz); };
+
+    if (name.empty()) {
+        std::cout << "[PlaceDebug] dropped: no item in hand\n";
+        if (tx.actionType == 0) reject();
+        return;
+    }
 
     // Armor in hand: right-click equips it (air or block).
     if (armorSlotForItem(name) >= 0 && held.count) { equipArmorFromHotbar(sock, clientAddr, state, sel); return; }
     if (tx.actionType != 0) return;
+
+    // Buckets: scoop / pour liquids (their own protection, reach and inventory rules).
+    if (held.count && isBucketItem(name)) { handleBucketUse(sock, clientAddr, state, tx); return; }
 
     int32_t itemHash = held.count ? held.blockRuntimeId : 0;
     if (itemHash == 0) { const CreativeItemDef* d = creativeItemByName(name); if (d) itemHash = d->blockRuntimeId; }
@@ -145,23 +194,23 @@ void handleItemUse(int sock, sockaddr_in clientAddr, ClientState& state, const I
 
     // Target position: replace the clicked block if it is replaceable (tall grass, snow...), else the face neighbour.
     int32_t px = tx.bx, py = tx.by, pz = tx.bz;
-    if (!blockIsReplaceable(trueBlockAt(tx.bx, tx.by, tx.bz))) {
-        switch (tx.face) {
-            case 0: py--; break; case 1: py++; break; case 2: pz--; break;
-            case 3: pz++; break; case 4: px--; break; case 5: px++; break; default: break;
-        }
-    }
+    if (!blockIsReplaceable(trueBlockAt(tx.bx, tx.by, tx.bz))) { px = nx; py = ny; pz = nz; }
 
-    if (!gm::canBuild(state.gameMode)) { std::cout << "[Bedrock] Rejected placement -- not allowed in " << gm::name(state.gameMode) << " mode\n"; revert(state, px, py, pz); return; }
-    if (!withinReach(state, tx.bx, tx.by, tx.bz)) { std::cout << "[Bedrock] Rejected placement -- out of reach\n"; revert(state, px, py, pz); return; }
-    if (py < -64 || py > 319)         { revert(state, px, py, pz); return; }
-    if (!blockIsReplaceable(trueBlockAt(px, py, pz))) { revert(state, px, py, pz); return; }
+    // Lobby protection: only operators place blocks (see Protection.h).
+    if (!protect::guard(state, protect::Action::PlaceBlock, name)) { reject(); return; }
+    if (!gm::canBuild(state.gameMode)) { std::cout << "[Bedrock] Rejected placement -- not allowed in " << gm::name(state.gameMode) << " mode\n"; reject(); return; }
+    if (!withinReach(state, tx.bx, tx.by, tx.bz)) { std::cout << "[Bedrock] Rejected placement -- out of reach\n"; reject(); return; }
+    if (py < dimensionMinY() || py > dimensionMaxY()) { reject(); return; }
+    if (!blockIsReplaceable(trueBlockAt(px, py, pz))) { reject(); return; }
     // Vanilla survival rules: plants need dirt, torches/ladders need a solid face, rails need ground, ...
     if (!blockCanSurviveAt(name, px, py, pz, tx.face)) {
         std::cout << "[Bedrock] Rejected placement of " << name << " at (" << px << ", " << py << ", " << pz << ") -- nothing valid to support it\n";
-        revert(state, px, py, pz);
+        reject();
         return;
     }
+
+    // Spam clicking: enough gravel / sand / ... is already falling to fill the column up to this cell.
+    if (isGravityBlock(name) && !gravityHasRoom(px, py, pz)) { reject(); return; }
 
     PlaceContext ctx;
     ctx.face = tx.face; ctx.cx = std::fmin(std::fmax(tx.clickX, 0.0f), 1.0f); ctx.cy = std::fmin(std::fmax(tx.clickY, 0.0f), 1.0f);
@@ -175,22 +224,38 @@ void handleItemUse(int sock, sockaddr_in clientAddr, ClientState& state, const I
         const bool overlap = state.posX + 0.29f > px && state.posX - 0.29f < px + 1 &&
                              state.posZ + 0.29f > pz && state.posZ - 0.29f < pz + 1 &&
                              fy + 1.79f > py && fy + 0.01f < py + 1;
-        if (overlap && !gm::isCreative(state.gameMode)) { revert(state, px, py, pz); return; }
-        if (overlap && gm::isCreative(state.gameMode) && py == (int32_t)floorf(fy)) { revert(state, px, py, pz); return; }
+        if (overlap && !gm::isCreative(state.gameMode)) { reject(); return; }
+        if (overlap && gm::isCreative(state.gameMode) && py == (int32_t)floorf(fy)) { reject(); return; }
 
         // Never place a block inside ANOTHER player either (same standing box).
         bool blocksOther = false;
-        forEachClient([&](ClientState& o) {
+        forEachViewer([&](ClientState& o) {
             if (&o == &state || !o.spawned || o.gameMode == gm::Spectator) return;
             const float ofy = o.posY - 1.62f;
             if (o.posX + 0.29f > px && o.posX - 0.29f < px + 1 && o.posZ + 0.29f > pz && o.posZ - 0.29f < pz + 1 &&
                 ofy + 1.79f > py && ofy + 0.01f < py + 1) blocksOther = true;
         });
-        if (blocksOther) { std::cout << "[Bedrock] Rejected placement -- another player is standing there\n"; revert(state, px, py, pz); return; }
+        if (blocksOther) { std::cout << "[Bedrock] Rejected placement -- another player is standing there\n"; reject(); return; }
     }
 
     recordBlockEdit(px, py, pz, name, hash);
     broadcastUpdateBlock(px, py, pz, hash);
+    Tag data;
+    if (placedBlockData(name, px, py, pz, ctx.yaw, data)) {
+        setBlockData(currentDimension(), data);
+        vector<uint8_t> packet;
+        writeVarInt(packet, 56);       // BlockActorData
+        writeZigZag32(packet, px); writeZigZag32(packet, py); writeZigZag32(packet, pz);
+        writeNetworkNbt(packet, data);
+        forEachViewer([&](ClientState& c) {
+            if (!c.spawned) return;
+            queueGamePacket(c, packet);
+            flushGamePackets(serverSocket, c.addr, c);
+        });
+    }
+    // Placed into the clicked cell (it had become air, e.g. the gravel there just fell)? The client drew its block in
+    // the neighbour cell instead, so clear that ghost.
+    if (px != nx || py != ny || pz != nz) sendUpdateBlockTo(state, nx, ny, nz, trueBlockHashAt(nx, ny, nz));
     playBlockPlaceSound(px, py, pz, name);   // PlaySound "dig.<material>" (the LevelSoundEvent route was silent, see BlockSounds.h)
     std::cout << "[Bedrock] Placed " << name << " (hash " << hash << ") at (" << px << ", " << py << ", " << pz << ")\n";
     gravityCheckAround(px, py, pz);      // sand/gravel/anvil/... placed over air starts falling

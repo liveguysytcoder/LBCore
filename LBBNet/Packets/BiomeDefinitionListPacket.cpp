@@ -6,7 +6,7 @@
 
 using namespace std;
 
-void sendBiomeDefinitionList(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendBiomeDefinitionList(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     // Gamepacket header (varint) = 122 (0x7A). Field layout below is taken
     // directly from minecraft-data's protocol.json for bedrock 1.26.40
     // (node_modules/minecraft-data/minecraft-data/data/bedrock/1.26.40/protocol.json,
@@ -68,7 +68,7 @@ void sendBiomeDefinitionList(int sock, sockaddr_in clientAddr, ClientState& stat
          << " biomes, " << kBiomeStringList.size() << " strings)\n";
 }
 
-void sendEmptyBiomeDefinitionList(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendEmptyBiomeDefinitionList(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     // Same gamepacket ID (122 / 0x7A), payload is just the two top-level
     // array counts, both zero — exactly what marshalling a zero-value
     // packet.BiomeDefinitionList{} produces in the new (non-NBT) format.

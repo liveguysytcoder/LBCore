@@ -55,6 +55,8 @@ LevelDatInfo readLevelDat(const string& worldPath) {
     if (view.ints.count("SpawnX")) info.spawnX = view.ints["SpawnX"];
     if (view.ints.count("SpawnY")) info.spawnY = view.ints["SpawnY"];
     if (view.ints.count("SpawnZ")) info.spawnZ = view.ints["SpawnZ"];
+    info.hasSpawnXZ = view.ints.count("SpawnX") && view.ints.count("SpawnZ");
+    info.hasSpawnY = view.ints.count("SpawnY") != 0;
     return info;
 }
 

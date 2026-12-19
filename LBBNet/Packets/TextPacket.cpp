@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendJoinMessage(int sock, sockaddr_in clientAddr, ClientState& state, const string& playerName) {
+void sendJoinMessage(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state, const string& playerName) {
     vector<uint8_t> packet;
     writeVarInt(packet, 9);
 

@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendSetPlayerGameType(int sock, sockaddr_in clientAddr, ClientState& state, int32_t gamemode) {
+void sendSetPlayerGameType(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state, int32_t gamemode) {
     vector<uint8_t> packet;
     writeVarInt(packet, 62);
     writeZigZag32(packet, gamemode); // 1 = creative, matches StartGame's player_gamemode

@@ -1,6 +1,9 @@
 #include "Commands.h"
 #include "Permissions.h"
 #include "PlayerData.h"
+#include "Survival.h"
+#include "../World/WorldState.h"
+#include "../Packets/DimensionChange.h"
 #include "../Packets/AvailableCommandsPacket.h"
 #include "../Packets/BlockSounds.h"
 #include "../Packets/DataTypeHelper.h"
@@ -14,6 +17,7 @@
 #include "Server.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -258,6 +262,35 @@ void cmdGive(const CmdSender& s, const vector<string>& a, CmdResult& r) {
     }
 }
 
+void cmdDimension(const CmdSender& s, const vector<string>& a, int dimension, CmdResult& r) {
+    const string usage = dimension == kNether ? "Usage: /nether [player]" : dimension == kEnd ? "Usage: /end [player]" : "Usage: /overworld [player]";
+    if (a.size() > 2) { fail(r, usage); return; }
+    Targets t;
+    if (a.size() == 2) t = resolveTargets(s, a[1]);
+    else if (s.player) t.players.push_back(s.player);
+    else { fail(r, "From the console you must name a player. " + usage); return; }
+    if (!needTargets(r, t)) return;
+    for (ClientState* p : t.players) {
+        if (switchDimension(*p, dimension)) ok(r, "Moved " + p->displayName + " to the " + dimensionName(dimension));
+        else fail(r, p->displayName + " is already in the " + dimensionName(dimension));
+    }
+}
+
+void cmdKill(const CmdSender& s, const vector<string>& a, CmdResult& r) {
+    if (a.size() > 2) { fail(r, "Usage: /kill [player]"); return; }
+    Targets t;
+    if (a.size() == 2) t = resolveTargets(s, a[1]);
+    else if (s.player) t.players.push_back(s.player);
+    else { fail(r, "From the console you must name a player. Usage: kill <player>"); return; }
+    if (!needTargets(r, t)) return;
+    for (ClientState* p : t.players) {
+        if (!p->spawned) { fail(r, p->displayName + " has not joined the world yet"); continue; }
+        if (p->vit.dead) { fail(r, p->displayName + " is already dead"); continue; }
+        survival::kill(*p);
+        ok(r, "Killed " + p->displayName);
+    }
+}
+
 void cmdOp(const CmdSender& s, const vector<string>& a, bool makeOp, CmdResult& r) {
     const char* cmd = makeOp ? "op" : "deop";
     if (a.size() != 2) { fail(r, string("Usage: /") + cmd + " <player>"); return; }
@@ -284,6 +317,29 @@ void cmdOp(const CmdSender& s, const vector<string>& a, bool makeOp, CmdResult& 
     }
 }
 
+// Destructive, so it has to be given twice by the same sender within 30 seconds.
+void cmdResetWorld(const CmdSender& s, const vector<string>& a, CmdResult& r) {
+    static string asker;
+    static chrono::steady_clock::time_point asked;
+    if (a.size() != 1) { fail(r, "Usage: /resetworld (then /resetworld again to confirm)"); return; }
+    const string who = s.console ? "#console" : lower(s.player->displayName);
+    const auto now = chrono::steady_clock::now();
+    if (asker != who || now - asked > chrono::seconds(30)) {
+        asker = who;
+        asked = now;
+        ok(r, "This discards all block changes and dropped items, and STOPS the server. "
+              "Run /resetworld again within 30 seconds to confirm.");
+        return;
+    }
+    asker.clear();
+    if (!scheduleWorldReset()) { fail(r, "The reset could not be recorded; nothing was changed"); return; }
+    cout << "[Command] world reset requested by " << who << "\n";
+    ok(r, "World reset scheduled. The server is stopping; start it again to finish.");
+    for (ClientState* p : onlinePlayers())
+        if (p != s.player) sendPlainMessage(*p, "The server is stopping to reset the world");
+    stopServer();
+}
+
 }  // namespace
 
 // ===========================================================================
@@ -295,6 +351,11 @@ const vector<CmdDef>& commandCatalogue() {
         {"version",  "Shows the server version",                 false, {{}}},
         {"gamemode", "Sets a player's game mode",                true,
             {{{"mode", ParamType::GameModeEnum, false}, {"player", ParamType::Target, true}}}},
+        {"nether",   "Moves a player to the Nether",             true,  {{{"player", ParamType::Target, true}}}},
+        {"end",      "Moves a player to the End",                true,  {{{"player", ParamType::Target, true}}}},
+        {"overworld","Moves a player back to the Overworld",     true,  {{{"player", ParamType::Target, true}}}},
+        {"kill",     "Kills a player",                           true,  {{{"player", ParamType::Target, true}}}},
+        {"resetworld", "Resets the world to the original map",    true,  {{}}},
         {"give",     "Gives an item to a player",                true,
             {{{"player", ParamType::Target, false}, {"itemName", ParamType::ItemEnum, false},
               {"amount", ParamType::Int, true}, {"data", ParamType::Int, true}}}},
@@ -358,6 +419,11 @@ CmdResult runCommand(const CmdSender& sender, const string& line) {
     else if (name == "version")
         ok(r, "LBCore for Minecraft Bedrock " + getConfig().versionName + " (protocol " + to_string(getConfig().protocolVersion) + ")");
     else if (name == "gamemode") cmdGamemode(sender, a, r);
+    else if (name == "nether") cmdDimension(sender, a, kNether, r);
+    else if (name == "end") cmdDimension(sender, a, kEnd, r);
+    else if (name == "overworld") cmdDimension(sender, a, kOverworld, r);
+    else if (name == "kill") cmdKill(sender, a, r);
+    else if (name == "resetworld") cmdResetWorld(sender, a, r);
     else if (name == "give") cmdGive(sender, a, r);
     else if (name == "op") cmdOp(sender, a, true, r);
     else if (name == "deop") cmdOp(sender, a, false, r);

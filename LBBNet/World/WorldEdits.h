@@ -3,6 +3,7 @@
 #include <tuple>
 #include <string>
 #include <cstdint>
+#include "Dimension.h"
 
 using namespace std;
 
@@ -16,7 +17,9 @@ using namespace std;
 // by loadBlockEdits() at startup) so builds survive a restart.
 // ---------------------------------------------------------------------------
 struct BlockEdit { string name; int32_t hash; };
-extern map<tuple<int32_t, int32_t, int32_t>, BlockEdit> g_blockEdits;
+// One map per dimension; blockEdits() is the current one (Dimension.h).
+extern map<tuple<int32_t, int32_t, int32_t>, BlockEdit> g_dimensionEdits[kDimensionCount];
+inline map<tuple<int32_t, int32_t, int32_t>, BlockEdit>& blockEdits() { return g_dimensionEdits[currentDimension()]; }
 
 // Hash of `name` with its default states (bedrock needs infiniburn_bit=0).
 int32_t defaultBlockHash(const string& name);
@@ -25,6 +28,10 @@ int32_t defaultBlockHash(const string& name);
 void recordBlockEdit(int32_t x, int32_t y, int32_t z, const string& blockName, int32_t hash);
 // Record a block with default states (breaking -> "minecraft:air").
 void recordBlockEdit(int32_t x, int32_t y, int32_t z, const string& blockName);
+
+// Edits made between begin and end share one open log file (nesting is fine). Purely a speed-up for bursts.
+void beginEditBatch();
+void endEditBatch();
 
 bool blockEditAt(int32_t x, int32_t y, int32_t z, string& outName);
 bool blockEditAt(int32_t x, int32_t y, int32_t z, string& outName, int32_t& outHash);

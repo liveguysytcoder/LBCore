@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendUpdatePlayerGameType(int sock, sockaddr_in clientAddr, ClientState& state,
+void sendUpdatePlayerGameType(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state,
                                int32_t gamemode, int64_t playerUniqueId, uint64_t tick) {
     vector<uint8_t> packet;
     writeVarInt(packet, 151);

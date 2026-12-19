@@ -8,7 +8,7 @@
 
 using namespace std;
 
-void sendCreativeContent(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendCreativeContent(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     vector<uint8_t> packet;
     writeVarInt(packet, 145);   // CreativeContent
     writeVarInt(packet, 0);     // Groups: array count = 0
@@ -44,7 +44,7 @@ void sendCreativeContent(int sock, sockaddr_in clientAddr, ClientState& state) {
 // that was one entry off from what the client meant. See
 // ItemStackRequestPacket.cpp's handling of CraftCreativeStackRequestAction
 // for the matching -1 on the read side.
-void sendCreativeContentWithItems(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendCreativeContentWithItems(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     // The real vanilla creative menu (see CreativeItemData.h). Layout (CreativeContentPacketPayload):
     //   Groups  : array { Category u8, Name string, Icon ItemInstance }
     //   Entries : array { Creative Net Id varuint, Item ItemInstance, Group Index varuint }

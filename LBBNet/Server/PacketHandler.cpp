@@ -23,6 +23,7 @@
 #include "../Packets/ItemStackRequestPacket.h"
 #include "../Packets/TickSyncPacket.h"
 #include "../Packets/Multiplayer.h"
+#include "../Packets/RespawnPacket.h"
 #include "../Packets/Chat.h"
 #include "../Packets/ContainerPacket.h"
 #include "../Packets/InventoryActions.h"
@@ -273,6 +274,10 @@ void handleGamePacket(int sock, sockaddr_in clientAddr, ClientState& state, cons
             handleCommandRequest(sock, clientAddr, state, data, offset);
             break;
 
+        case 0x2D: // Respawn (45) -- the client's answer in the respawn handshake
+            handleRespawnPacket(sock, clientAddr, state, data, offset);
+            break;
+
         case 0x2C: // Animate -- arm swing, forwarded to the other players
             handleAnimate(state, data, offset);
             break;
@@ -441,6 +446,7 @@ void handleBedrockPacket(int sock, sockaddr_in clientAddr, ClientState& state, c
         // A malformed/truncated packet must never crash the server: the read
         // helpers now throw on over-reads and it is caught here, per packet.
         try {
+            DimensionScope scope(state.dimension);   // this player's world
             handleGamePacket(sock, clientAddr, state, packetBytes);
         } catch (const std::exception& e) {
             cout << "[Bedrock] Dropped malformed packet (" << e.what() << ")\n";

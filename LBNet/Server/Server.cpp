@@ -1,3 +1,5 @@
+#include "../../LBBNet/Server/Survival.h"
+#include "../../LBBNet/World/EntitySave.h"
 #include <iostream>
 #include <vector>
 #include "Server.h"
@@ -9,7 +11,9 @@
 #include "../../LBBNet/Server/Commands.h"
 #include "../../LBBNet/Server/PlayerData.h"
 #include "../../LBBNet/World/Gravity.h"
+#include "../../LBBNet/World/Liquids.h"
 #include "../../LBBNet/World/ItemEntities.h"
+#include "../../LBBNet/World/MapEntities.h"
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -103,7 +107,11 @@ void start() {
         // Housekeeping that must happen even when nobody is sending anything.
         drainConsole();
         tickFallingBlocks();             // gravity blocks in the air (20 Hz, no-op when none are falling)
+        liquid::tick();                  // water and lava flow (20 Hz, only while something is flowing)
+        survival::tick();                // health, hunger, drowning, fire (20 Hz)
         tickItemEntities();              // dropped items: physics, pickup, 5 minute despawn
+        tickEntitySave();                // dropped items and falling blocks to disk
+        tickMapEntities();               // armor stands and paintings of an imported map, per player and chunk
         auto now = chrono::steady_clock::now();
         if (now - lastAutosave >= chrono::seconds(getConfig().autosaveSeconds)) {
             saveAllPlayers();
@@ -111,7 +119,7 @@ void start() {
         }
 
         nethernet::NetEvent ev;
-        if (!nethernet::popNetEvent(ev, (fallingBlocksActive() || itemEntitiesMoving()) ? 10 : 100)) {   // poll faster while blocks fall, for smooth motion
+        if (!nethernet::popNetEvent(ev, (fallingBlocksActive() || itemEntitiesMoving() || liquid::busy()) ? 10 : 100)) {   // poll faster while blocks fall, for smooth motion
             nethernet::reapStalePeers();
             continue;
         }
@@ -150,6 +158,8 @@ void start() {
     }
 
     landAllFallingBlocksNow();           // blocks still in the air are placed on the ground, not lost
+    saveEntities();
+    liquid::save();
     saveAllPlayers();
     disconnectAllClients(68 /* Shutdown */, "Server closed");
     nethernet::stopNetherNet();

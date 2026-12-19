@@ -3,11 +3,12 @@
 #include "GamePacketSender.h"
 #include "GameMode.h"
 #include "../Server/Permissions.h"
+#include "../Server/Protection.h"
 #include <iostream>
 
 using namespace std;
 
-void sendUpdateAbilities(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendUpdateAbilities(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     vector<uint8_t> packet;
     writeVarInt(packet, 187); // UpdateAbilities (0xBB) -- per PocketMine-MP's
                                // current ProtocolInfo.php.
@@ -49,7 +50,7 @@ void sendUpdateAbilities(int sock, sockaddr_in clientAddr, ClientState& state) {
     // logic for creative, non-flying: MayFly, Invulnerable, InstantBuild,
     // Build, Mine, DoorsAndSwitches, OpenContainers, AttackPlayers,
     // AttackMobs = 0xD3F. Flying and NoClip are correctly OFF here.
-    writeUInt(packet, gm::enabledAbilities(state.gameMode, state.isOperator)); // enabled: AbilitySet -- creative == 0xD3F, operators add OperatorCommands|Teleport
+    writeUInt(packet, protect::enabledAbilities(state)); // enabled: AbilitySet -- creative == 0xD3F, operators add OperatorCommands|Teleport; lobby protection takes Build/Mine/AttackMobs from visitors
     writeFloat(packet, 0.05f);   // fly_speed: lf32 (vanilla default)
     // FIXED: vertical_fly_speed (lf32) was missing entirely -- the real
     // schema has it between fly_speed and walk_speed, so the packet was one

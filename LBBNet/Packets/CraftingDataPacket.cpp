@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendCraftingData(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendCraftingData(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     // Gamepacket header (varint) for CraftingData = 52 (0x34).
     //
     // FIXED AGAIN: confirmed directly against Mojang's official protocol

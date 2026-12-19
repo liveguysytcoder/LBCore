@@ -68,7 +68,7 @@ void sendPlaySound(ClientState& c, const string& name, float x, float y, float z
 
 void broadcastSound(const string& name, float x, float y, float z, float volume, float pitch) {
     if (!g_namedSoundsEnabled) return;
-    forEachClient([&](ClientState& c) {
+    forEachViewer([&](ClientState& c) {
         if (!c.spawned) return;
         sendPlaySound(c, name, x, y, z, volume, pitch);
     });
@@ -81,6 +81,10 @@ void playBlockPlaceSound(int32_t x, int32_t y, int32_t z, const string& blockNam
 
 void playBlockBreakSound(int32_t x, int32_t y, int32_t z, const string& blockName) {
     broadcastSound(materialSound(blockName), x + 0.5f, y + 0.5f, z + 0.5f, 1.0f, 0.8f);
+}
+
+void playSoundAt(const string& name, float x, float y, float z, float volume, float pitch) {
+    broadcastSound(name, x, y, z, volume, pitch);
 }
 
 void playNamedSoundToAll(const string& name, float volume, float pitch) {

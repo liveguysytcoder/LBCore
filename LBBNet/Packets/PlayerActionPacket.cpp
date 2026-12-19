@@ -13,6 +13,9 @@
 #include "BlockSounds.h"
 #include "Multiplayer.h"
 #include "PlayerInventory.h"
+#include "../Server/Protection.h"
+#include "../Server/Survival.h"
+#include "RespawnPacket.h"
 #include <iostream>
 
 using namespace std;
@@ -29,6 +32,8 @@ constexpr int32_t kActionStartSleeping = 5;
 constexpr int32_t kActionStopSleeping = 6;
 constexpr int32_t kActionRespawn = 7;
 constexpr int32_t kActionJump = 8;
+constexpr int32_t kActionStartGlide = 15;
+constexpr int32_t kActionStopGlide = 16;
 constexpr int32_t kActionStartSprint = 9;
 constexpr int32_t kActionStopSprint = 10;
 constexpr int32_t kActionStartSneak = 11;
@@ -67,6 +72,7 @@ void breakBlockAt(ClientState& breaker, int32_t x, int32_t y, int32_t z) {
     if (name == "minecraft:air") return;                   // already gone (client sends several notifications)
     const int32_t hash = trueBlockHashAt(x, y, z);         // read BEFORE the edit: the drop depends on the variant
 
+    survival::onBlockBreak(breaker);
     recordBlockEdit(x, y, z, "minecraft:air");
     int32_t airHash = computeBlockHash("minecraft:air", {});
     broadcastUpdateBlock(x, y, z, airHash);
@@ -107,8 +113,7 @@ void applyBlockAction(ClientState& state, int32_t actionType, int32_t bx, int32_
 
 void handlePlayerAction(int sock, sockaddr_in clientAddr, ClientState& state,
                          const vector<uint8_t>& data, size_t offset) {
-    (void)sock; (void)clientAddr;
-    /* uint64_t entityRuntimeId = */ readVarInt64(data, offset); // ActorRuntimeID (varuint64)
+        /* uint64_t entityRuntimeId = */ readVarInt64(data, offset); // ActorRuntimeID (varuint64)
     int32_t actionType = readZigZag32(data, offset);
     int32_t bx = readZigZag32(data, offset), by = readZigZag32(data, offset), bz = readZigZag32(data, offset); // BlockPosition
     /* result position, unused here */ readZigZag32(data, offset); readZigZag32(data, offset); readZigZag32(data, offset);
@@ -134,18 +139,20 @@ void handlePlayerAction(int sock, sockaddr_in clientAddr, ClientState& state,
             state.isSleeping = false;
             break;
         case kActionRespawn:
-            // Matches Dragonfly's own switch: explicitly listed, does
-            // nothing. Respawn logic (resetting health/position) lives
-            // elsewhere in a real server, triggered by death, not by this
-            // action needing to do anything itself.
+            // The client pressed "Respawn": answer with the Respawn packets that tell it where it comes
+            // back (level.dat's spawn or the nearest safe spot). See RespawnPacket.h.
+            handleRespawnRequest(sock, clientAddr, state);
             break;
+        case kActionStartGlide: survival::setGliding(state, true); break;
+        case kActionStopGlide: survival::setGliding(state, false); break;
         case kActionJump:
             // Matches Dragonfly's own switch: not handled there either
             // (no case for it at all -- falls through to its `default`,
             // which errors in Dragonfly only because IT treats any
             // completely unlisted action as a protocol error; the action
             // itself carries no state to update). Purely a client-local
-            // animation trigger.
+            // animation trigger. Survival: jumping costs hunger.
+            survival::onJump(state);
             break;
         case kActionStartSprint:
             state.isSprinting = true;
@@ -176,8 +183,15 @@ void handlePlayerAction(int sock, sockaddr_in clientAddr, ClientState& state,
 // Block-breaking actions. They arrive either as standalone PlayerAction packets or (with "Server Authoritative
 // Block Breaking" on, which StartGame enables) as PlayerBlockActions embedded in PlayerAuthInput.
 void applyBlockAction(ClientState& state, int32_t actionType, int32_t bx, int32_t by, int32_t bz, int32_t face) {
+    if (state.vit.dead) return;             // on the death screen
     switch (actionType) {
         case kActionStartBreak:
+            // Lobby protection: only operators change the world (see Protection.h).
+            if (!protect::guard(state, protect::Action::BreakBlock, trueBlockAt(bx, by, bz))) {
+                correctClientBlock(state, bx, by, bz);     // the client may already have removed it locally
+                state.isBreakingBlock = false;
+                break;
+            }
             // Game mode: adventure and spectator players cannot break blocks,
             // and (outside creative) neither can anyone break bedrock.
             if (!gm::canBuild(state.gameMode) ||
@@ -209,6 +223,7 @@ void applyBlockAction(ClientState& state, int32_t actionType, int32_t bx, int32_
             break;
         case kActionContinueDestroyBlock:
             // Still mining: keep the chips flying and the crack rate current (client does not predict these).
+            if (!protect::allowed(state, protect::Action::BreakBlock)) break;   // refused already at StartBreak; no per-tick work
             if (gm::isCreative(state.gameMode)) break;
             if (state.isBreakingBlock && bx == state.breakingX && by == state.breakingY && bz == state.breakingZ) {
                 blockBreakContinueEffects(state, bx, by, bz, face);
@@ -239,6 +254,17 @@ void applyBlockAction(ClientState& state, int32_t actionType, int32_t bx, int32_
             // position -- not just at StartBreak. A player who started a
             // legal break and then ran out of range before it finished
             // should not have it go through either.
+            // Lobby protection again: a client that skipped StartBreak, or was demoted mid-break, must not get
+            // through here. Put back both the block it names and the one being broken.
+            if (!protect::guard(state, protect::Action::BreakBlock, trueBlockAt(bx, by, bz))) {
+                correctClientBlock(state, bx, by, bz);
+                if (state.isBreakingBlock) {
+                    blockBreakStopEffects(state.breakingX, state.breakingY, state.breakingZ);
+                    correctClientBlock(state, state.breakingX, state.breakingY, state.breakingZ);
+                }
+                state.isBreakingBlock = false;
+                break;
+            }
             if (actionType == kActionPredictDestroyBlock && state.isBreakingBlock && !gm::isCreative(state.gameMode) &&
                 (bx != state.breakingX || by != state.breakingY || bz != state.breakingZ)) {
                 // The client already removed a block the server is not breaking (it predicts locally): put it back.
@@ -262,6 +288,10 @@ void applyBlockAction(ClientState& state, int32_t actionType, int32_t bx, int32_
             state.isBreakingBlock = false;
             break;
         case kActionCreativeDestroy:
+            if (!protect::guard(state, protect::Action::BreakBlock, trueBlockAt(bx, by, bz))) {
+                correctClientBlock(state, bx, by, bz);
+                break;
+            }
             if (gm::isCreative(state.gameMode) && withinReach(state, bx, by, bz)) breakBlockAt(state, bx, by, bz);
             break;
 

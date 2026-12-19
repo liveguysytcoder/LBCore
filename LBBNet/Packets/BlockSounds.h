@@ -10,6 +10,9 @@ using namespace std;
 void playBlockPlaceSound(int32_t x, int32_t y, int32_t z, const string& blockName);
 void playBlockBreakSound(int32_t x, int32_t y, int32_t z, const string& blockName);
 
+// Plays `name` to every spawned player, as coming from (x, y, z) (bucket and lava-meets-water sounds).
+void playSoundAt(const string& name, float x, float y, float z, float volume, float pitch);
+
 // Plays `name` to every spawned player at their own position (console command `sound <name> [volume] [pitch]`, for testing).
 void playNamedSoundToAll(const string& name, float volume, float pitch);
 

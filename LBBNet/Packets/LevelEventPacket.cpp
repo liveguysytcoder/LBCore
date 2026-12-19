@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendLevelEvent(int sock, sockaddr_in clientAddr, ClientState& state,
+void sendLevelEvent(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state,
                      LevelEventType event, float x, float y, float z, int32_t data) {
     vector<uint8_t> packet;
     writeVarInt(packet, 25);

@@ -22,7 +22,7 @@ void broadcastLevelEvent(int32_t ev, float x, float y, float z, int32_t data) {
     writeZigZag32(packet, ev);
     writeFloat(packet, x); writeFloat(packet, y); writeFloat(packet, z);
     writeZigZag32(packet, data);
-    forEachClient([&](ClientState& c) {
+    forEachViewer([&](ClientState& c) {
         if (!c.spawned) return;
         queueGamePacket(c, packet);
         flushGamePackets(serverSocket, c.addr, c);

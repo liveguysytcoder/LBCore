@@ -19,6 +19,10 @@ struct LevelDatInfo {
     int32_t spawnX = 0;
     int32_t spawnY = 64;
     int32_t spawnZ = 0;
+    // Which spawn tags the file really contained (the three values above fall back to defaults
+    // when a tag is missing, which is not the same as the world asking for them).
+    bool hasSpawnXZ = false;
+    bool hasSpawnY = false;
 };
 
 // Reads <worldPath>/level.dat if present. Returns valid=false (not an

@@ -23,6 +23,14 @@ void broadcastUpdateBlock(int32_t x, int32_t y, int32_t z, int32_t blockHash);
 // all (since, as far as the server's concerned, nothing did).
 void sendUpdateBlockTo(ClientState& client, int32_t x, int32_t y, int32_t z, int32_t blockHash);
 
+// Same, for one layer: 0 is the block itself, 1 is the liquid inside a waterlogged block.
+void sendUpdateBlockLayerTo(ClientState& client, int32_t x, int32_t y, int32_t z, int32_t blockHash, uint32_t layer);
+
+// Liquid flow changes many blocks per tick. These queue the UpdateBlock for every spawned client that holds the chunk
+// (no send yet); flushQueuedUpdateBlocks() then sends one batch per client.
+void queueUpdateBlockForViewers(int32_t x, int32_t y, int32_t z, int32_t blockHash, uint32_t layer = 0);
+void flushQueuedUpdateBlocks();
+
 // REMOVED: broadcastLevelEventDestroyBlock() used to live here (LevelEvent
 // 2001, ParticlesDestroyBlock). Taken back out on request: confirmed
 // against Dragonfly's real ViewBlockUpdate() (server/session/world.go) that

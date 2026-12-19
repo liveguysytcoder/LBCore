@@ -315,4 +315,201 @@ if(LBCORE_BUILD_TESTS)
     # reports decode failures. Check the summary line it prints.
     set_tests_properties(itemstack_requests PROPERTIES
         PASS_REGULAR_EXPRESSION "29 of 29 requests decoded, 28 put an item into the inventory")
+
+    # Map import: old chunk formats and negative heights, on synthetic maps.
+    add_executable(test_import
+        tools/test_import.cpp
+        LBBNet/World/ImportedWorld.cpp
+        LBBNet/World/BlockEntities.cpp
+        LBBNet/World/MapReader.cpp
+        LBBNet/World/NbtTree.cpp
+        LBBNet/World/BlockUpgrade.cpp
+        LBBNet/World/BlockSchemaData.cpp
+        LBBNet/Packets/BlockHash.cpp
+        LBBNet/Packets/ItemLookup.cpp
+        LBBNet/Packets/ItemLookupData.cpp
+    )
+    target_link_libraries(test_import PRIVATE ZLIB::ZLIB)
+    lbcore_enable_warnings(test_import)
+    lbcore_windows_settings(test_import)
+    add_test(NAME map_import COMMAND test_import)
+
+    # Biomes: every on-disk biome format (1.18+ 3D, 2D, old terrain), damaged data, unknown ids, and the exact
+    # network bytes sent with each chunk. Pass a map as the argument to check every chunk of that map.
+    add_executable(test_biomes
+        tools/test_biomes.cpp
+        LBBNet/World/ImportedWorld.cpp
+        LBBNet/World/BlockEntities.cpp
+        LBBNet/World/MapReader.cpp
+        LBBNet/World/NbtTree.cpp
+        LBBNet/World/BlockUpgrade.cpp
+        LBBNet/World/BlockSchemaData.cpp
+        LBBNet/Packets/BlockHash.cpp
+        LBBNet/Packets/ItemLookup.cpp
+        LBBNet/Packets/ItemLookupData.cpp
+    )
+    target_link_libraries(test_biomes PRIVATE ZLIB::ZLIB)
+    lbcore_enable_warnings(test_biomes)
+    lbcore_windows_settings(test_biomes)
+    add_test(NAME biomes COMMAND test_biomes)
+    set_tests_properties(biomes PROPERTIES PASS_REGULAR_EXPRESSION "biome tests passed")
+
+    # Spawn point: level.dat spawn -> nearest safe spot, on synthetic worlds.
+    add_executable(test_spawn
+        tools/test_spawn.cpp
+        LBBNet/World/SpawnPoint.cpp
+        LBBNet/World/LevelDat.cpp
+        LBBNet/World/NbtClassic.cpp
+        LBBNet/World/ImportedWorld.cpp
+        LBBNet/World/BlockEntities.cpp
+        LBBNet/World/MapReader.cpp
+        LBBNet/World/NbtTree.cpp
+        LBBNet/World/BlockUpgrade.cpp
+        LBBNet/World/BlockSchemaData.cpp
+        LBBNet/Packets/BlockHash.cpp
+        LBBNet/Packets/ItemLookup.cpp
+        LBBNet/Packets/ItemLookupData.cpp
+    )
+    target_link_libraries(test_spawn PRIVATE ZLIB::ZLIB)
+    lbcore_enable_warnings(test_spawn)
+    lbcore_windows_settings(test_spawn)
+    add_test(NAME spawn_point COMMAND test_spawn)
+    set_tests_properties(spawn_point PROPERTIES PASS_REGULAR_EXPRESSION "spawn tests passed")
+
+    # Lobby protection rules: who is restricted, container/decoration blocks, abilities, config switch.
+    add_executable(test_protection
+        tools/test_protection.cpp
+        LBBNet/Server/Protection.cpp
+        Config/Config.cpp
+    )
+    lbcore_enable_warnings(test_protection)
+    lbcore_windows_settings(test_protection)
+    add_test(NAME lobby_protection COMMAND test_protection)
+    set_tests_properties(lobby_protection PROPERTIES PASS_REGULAR_EXPRESSION "protection tests passed")
+
+    # Working copy of the map, saved block data, reset. Pass a map to test copying it.
+    add_executable(test_world_state
+        tools/test_world_state.cpp
+        LBBNet/World/WorldState.cpp
+        LBBNet/World/BlockEntities.cpp
+        LBBNet/World/MapReader.cpp
+        LBBNet/World/NbtTree.cpp
+        LBBNet/World/BlockUpgrade.cpp
+        LBBNet/World/BlockSchemaData.cpp
+        LBBNet/Packets/BlockHash.cpp
+        LBBNet/Packets/ItemLookup.cpp
+        LBBNet/Packets/ItemLookupData.cpp
+    )
+    target_link_libraries(test_world_state PRIVATE ZLIB::ZLIB)
+    lbcore_enable_warnings(test_world_state)
+    lbcore_windows_settings(test_world_state)
+    add_test(NAME world_state COMMAND test_world_state)
+
+    # World blocks: dropped-item collision, falling blocks, break and place, on LBCore's own terrain plus edits. Run it
+    # by hand with a map as the argument (test_world_blocks <map.mcworld|folder>) to run the same checks on that map.
+    set(LBCORE_WORLD_TEST_SOURCES
+        LBBNet/World/BlockCollision.cpp
+        LBBNet/World/WorldEdits.cpp
+        LBBNet/World/WorldState.cpp
+        LBBNet/World/EntitySave.cpp
+        LBBNet/World/Gravity.cpp
+        LBBNet/World/ItemEntities.cpp
+        LBBNet/World/ImportedWorld.cpp
+        LBBNet/World/BlockEntities.cpp
+        LBBNet/World/MapReader.cpp
+        LBBNet/World/NbtTree.cpp
+        LBBNet/World/BlockUpgrade.cpp
+        LBBNet/World/BlockSchemaData.cpp
+        LBBNet/Packets/BlockPlacement.cpp
+        LBBNet/Packets/BlockDrops.cpp
+        LBBNet/Packets/BlockHash.cpp
+        LBBNet/Packets/BlockBreakEffects.cpp
+        LBBNet/Packets/BlockSounds.cpp
+        LBBNet/Packets/PlayerActionPacket.cpp
+        LBBNet/Packets/ItemUse.cpp
+        LBBNet/Packets/ChestView.cpp
+        LBBNet/Packets/InventoryActions.cpp
+        LBBNet/Packets/InventoryContentPacket.cpp
+        LBBNet/Packets/Equipment.cpp
+        LBBNet/Packets/PlayerInventory.cpp
+        LBBNet/Packets/ItemStackIO.cpp
+        LBBNet/Packets/UpdateBlockBroadcast.cpp
+        LBBNet/Packets/DataTypeHelper.cpp
+        LBBNet/Packets/CreativeItems.cpp
+        LBBNet/Packets/CreativeItemData.cpp
+        LBBNet/Packets/ItemLookup.cpp
+        LBBNet/Packets/ItemLookupData.cpp
+        LBBNet/World/Liquids.cpp
+        LBBNet/Packets/Bucket.cpp
+        LBBNet/Server/Protection.cpp
+        LBBNet/Server/ProtectionNotice.cpp
+        LBBNet/Server/Survival.cpp
+        LBBNet/Packets/UpdateAttributesPacket.cpp
+        LBBNet/Packets/SetEntityDataPacket.cpp
+    )
+    add_executable(test_world_blocks tools/test_world_blocks.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_world_blocks PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_world_blocks)
+    lbcore_windows_settings(test_world_blocks)
+    add_test(NAME world_blocks COMMAND test_world_blocks)
+    set_tests_properties(world_blocks PROPERTIES PASS_REGULAR_EXPRESSION "world block tests passed")
+
+    # Nether: generated terrain, separate dimensions, lava speed, no water, arrival point, saving.
+    add_executable(test_nether tools/test_nether.cpp LBBNet/World/DimensionArrival.cpp LBBNet/World/SpawnPoint.cpp LBBNet/World/LevelDat.cpp LBBNet/World/NbtClassic.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_nether PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_nether)
+    lbcore_windows_settings(test_nether)
+    add_test(NAME nether COMMAND test_nether)
+    set_tests_properties(nether PROPERTIES PASS_REGULAR_EXPRESSION "nether tests passed")
+
+    # End: generated island, void and arrival platform, separate dimensions, void limit, saving.
+    add_executable(test_end tools/test_end.cpp LBBNet/World/DimensionArrival.cpp LBBNet/World/SpawnPoint.cpp LBBNet/World/LevelDat.cpp LBBNet/World/NbtClassic.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_end PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_end)
+    lbcore_windows_settings(test_end)
+    add_test(NAME end COMMAND test_end)
+    set_tests_properties(end PROPERTIES PASS_REGULAR_EXPRESSION "end tests passed")
+
+    # Survival: damage, armor, hunger, death, respawn state, saving of health. Pass nothing.
+    add_executable(test_survival tools/test_survival.cpp Config/Config.cpp LBBNet/Server/PlayerData.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_survival PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_survival)
+    lbcore_windows_settings(test_survival)
+    add_test(NAME survival COMMAND test_survival)
+    set_tests_properties(survival PROPERTIES PASS_REGULAR_EXPRESSION "survival tests passed")
+
+    # Vanilla water and lava: flow, falling, drying up, infinite water, obsidian/cobblestone/stone, washing away,
+    # waterlogging, buckets. Pass a map as the argument to also check that its liquids stay still.
+    add_executable(test_liquids tools/test_liquids.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_liquids PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_liquids)
+    lbcore_windows_settings(test_liquids)
+    add_test(NAME liquids COMMAND test_liquids)
+    set_tests_properties(liquids PROPERTIES PASS_REGULAR_EXPRESSION "liquid tests passed")
+
+    # Armor stands, paintings and item frame contents of an imported map: both entity storage formats,
+    # damaged data, and the exact packet bytes. Pass a map as the argument to try it on that map.
+    add_executable(test_map_entities
+        tools/test_map_entities.cpp
+        LBBNet/World/MapEntities.cpp
+        LBBNet/World/ImportedWorld.cpp
+        LBBNet/World/BlockEntities.cpp
+        LBBNet/World/MapReader.cpp
+        LBBNet/World/NbtTree.cpp
+        LBBNet/World/BlockUpgrade.cpp
+        LBBNet/World/BlockSchemaData.cpp
+        LBBNet/Packets/BlockHash.cpp
+        LBBNet/Packets/ItemLookup.cpp
+        LBBNet/Packets/ItemLookupData.cpp
+        LBBNet/Packets/ItemStackIO.cpp
+        LBBNet/Packets/DataTypeHelper.cpp
+        LBBNet/Packets/CreativeItems.cpp
+        LBBNet/Packets/CreativeItemData.cpp
+    )
+    target_include_directories(test_map_entities PRIVATE tools)
+    target_link_libraries(test_map_entities PRIVATE ZLIB::ZLIB)
+    lbcore_enable_warnings(test_map_entities)
+    lbcore_windows_settings(test_map_entities)
+    add_test(NAME map_entities COMMAND test_map_entities)
+    set_tests_properties(map_entities PROPERTIES PASS_REGULAR_EXPRESSION "map entity tests passed")
 endif()

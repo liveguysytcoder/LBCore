@@ -31,7 +31,7 @@ void writeAttribute(vector<uint8_t>& packet, const string& name,
 // Shared header + footer for every UpdateAttributes send: gamepacket ID,
 // Runtime Entity ID, the Attributes array (built by the caller), and the
 // trailing Tick field.
-void sendAttributes(int sock, sockaddr_in clientAddr, ClientState& state,
+void sendAttributes(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state,
                      const vector<function<void(vector<uint8_t>&)>>& attrWriters) {
     vector<uint8_t> packet;
     writeVarInt(packet, 29); // UpdateAttributes

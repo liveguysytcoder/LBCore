@@ -45,6 +45,10 @@ static bool writeDefaultConfig(const string& path) {
            "# It does NOT need to already exist: worlds/<level-name>/level.dat + db/\n"
            "# are generated automatically the first time the server starts.\n"
         << "level-name=" << d.levelName << "\n"
+        << "# Vanilla map to serve (.mcworld or world folder). Read only.\n"
+        << "import-world=" << d.importWorld << "\n"
+        << "# Show paintings and armor stands (and item frame contents) of the imported map.\n"
+        << "map-entities=" << (d.mapEntities ? "true" : "false") << "\n"
         << "\n"
            "# Game mode players join in: survival | creative | adventure | spectator\n"
            "# (or 0 | 1 | 2 | 6). Controls abilities, flying, block break/place and the\n"
@@ -78,10 +82,24 @@ static bool writeDefaultConfig(const string& path) {
         << "operators=" << d.operators << "\n"
         << "# Everyone else: visitor | member | operator\n"
         << "default-player-permission-level=" << d.defaultPermission << "\n"
+        << "\n# Lobby protection: only operators can break/place blocks, use containers (chests, furnaces,\n"
+           "# ...) or change/damage decorations (item frames, armor stands, paintings). Everyone else can\n"
+           "# only look. Set to false to let every player build.\n"
+        << "lobby-protection=" << (d.lobbyProtection ? "true" : "false") << "\n"
         << "# false: players keep the game mode they left with. true: always reset to `gamemode=` on join.\n"
         << "force-gamemode=" << (d.forceGamemode ? "true" : "false") << "\n"
         << "# How often (seconds) every online player's inventory/position is saved.\n"
-        << "autosave-interval=" << d.autosaveSeconds << "\n";
+        << "autosave-interval=" << d.autosaveSeconds << "\n"
+        << "\n# Survival rules. damage=false: players take no damage and lose no hunger (for lobbies).\n"
+           "# pvp=false: players cannot hurt each other. /kill (operators) always works.\n"
+           "# keep-inventory=true: a player who dies keeps their items.\n"
+        << "damage=" << (d.damage ? "true" : "false") << "\n"
+        << "pvp=" << (d.pvp ? "true" : "false") << "\n"
+        << "keep-inventory=" << (d.keepInventory ? "true" : "false") << "\n"
+        << "\n# Vanilla water and lava flow. Liquids that come with a map stay still until a block next to them changes.\n"
+        << "liquid-flow=" << (d.liquidFlow ? "true" : "false") << "\n"
+        << "# Most liquid updates per game tick (1-512). Lower = easier on the phone, slower flow.\n"
+        << "liquid-updates-per-tick=" << d.liquidUpdatesPerTick << "\n";
     return out.good();
 }
 
@@ -128,6 +146,10 @@ void loadConfig(const string& path) {
                 g_config.bindAddress = value;
             } else if (key == "motd") {
                 g_config.motd = value;
+            } else if (key == "import-world") {
+                g_config.importWorld = value;
+            } else if (key == "map-entities") {
+                g_config.mapEntities = (value == "true" || value == "1" || value == "yes");
             } else if (key == "level-name") {
                 g_config.levelName = value;
             } else if (key == "gamemode") {
@@ -152,11 +174,24 @@ void loadConfig(const string& path) {
                 g_config.operators = value;
             } else if (key == "default-player-permission-level") {
                 g_config.defaultPermission = value;
+            } else if (key == "lobby-protection") {
+                g_config.lobbyProtection = !(value == "false" || value == "0" || value == "no" || value == "off");
+            } else if (key == "damage") {
+                g_config.damage = !(value == "false" || value == "0" || value == "no" || value == "off");
+            } else if (key == "pvp") {
+                g_config.pvp = !(value == "false" || value == "0" || value == "no" || value == "off");
+            } else if (key == "keep-inventory") {
+                g_config.keepInventory = (value == "true" || value == "1" || value == "yes" || value == "on");
             } else if (key == "force-gamemode") {
                 g_config.forceGamemode = (value == "true" || value == "1");
             } else if (key == "autosave-interval") {
                 int v = stoi(value);
                 g_config.autosaveSeconds = v < 5 ? 5 : v;
+            } else if (key == "liquid-flow") {
+                g_config.liquidFlow = !(value == "false" || value == "0" || value == "no" || value == "off");
+            } else if (key == "liquid-updates-per-tick") {
+                int v = stoi(value);
+                g_config.liquidUpdatesPerTick = v < 1 ? 1 : (v > 512 ? 512 : v);
             } else if (key == "enable-commands") {
                 g_config.enableCommands = (value == "true" || value == "1" || value == "yes");
             } else {

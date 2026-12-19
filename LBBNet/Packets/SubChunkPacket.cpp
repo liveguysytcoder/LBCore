@@ -1,7 +1,11 @@
 #include "SubChunkPacket.h"
+#include "../World/Liquids.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
 #include "LevelChunkPacket.h"
+#include "../World/ImportedWorld.h"
+#include "../World/WorldEdits.h"
+#include "../World/WorldState.h"
 #include <iostream>
 
 using namespace std;
@@ -25,6 +29,7 @@ void sendSubChunkResponse(int sock, sockaddr_in clientAddr, ClientState& state,
                            int32_t dimension, int32_t baseX, int32_t baseY, int32_t baseZ,
                            const vector<SubChunkOffsetRequest>& offsets) {
     (void)sock; (void)clientAddr;
+    DimensionScope scope(state.dimension);
     vector<uint8_t> packet;
     writeVarInt(packet, 174); // SubChunk
 
@@ -51,8 +56,19 @@ void sendSubChunkResponse(int sock, sockaddr_in clientAddr, ClientState& state,
         // look up WorldEdits.h's per-block overrides (broken/placed
         // blocks), the same way LevelChunkPacket.cpp's own call already
         // does.
-        if (absY == kTerrainSubChunkIndex) appendTerrainSubChunk(subPayload, static_cast<int8_t>(absY), baseX, baseZ);
+        if (importedWorldActive() || currentDimension() != kOverworld) {
+            appendImportedSubChunk(subPayload, baseX + off.dx, baseZ + off.dz, absY,
+                                   [](int32_t x, int32_t y, int32_t z, int32_t& h) { string n; return blockEditAt(x, y, z, n, h); },
+                                   liquid::chunkHasLayer1(baseX + off.dx, baseZ + off.dz)
+                                       ? BlockOverride([](int32_t x, int32_t y, int32_t z, int32_t& h) { return liquid::layer1Override(x, y, z, h); })
+                                       : BlockOverride());
+            appendImportedBlockEntities(subPayload, baseX + off.dx, baseZ + off.dz,
+                                        [](int32_t x, int32_t y, int32_t z) { string n; return blockEditAt(x, y, z, n); }, absY);
+        }
+        else if (absY == kTerrainSubChunkIndex) appendTerrainSubChunk(subPayload, static_cast<int8_t>(absY), baseX, baseZ);
         else                               appendEmptySubChunk(subPayload, static_cast<int8_t>(absY));
+
+        appendBlockData(subPayload, currentDimension(), baseX + off.dx, baseZ + off.dz, absY);
 
         writeBool(packet, true);                          // rawPayload present
         writeVarInt(packet, (uint32_t)subPayload.size()); // byte-slice length

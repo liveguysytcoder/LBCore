@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendNetworkChunkPublisherUpdate(int sock, sockaddr_in clientAddr, ClientState& state,
+void sendNetworkChunkPublisherUpdate(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state,
                                       int32_t x, int32_t y, int32_t z, uint32_t radiusBlocks) {
     vector<uint8_t> packet;
     writeVarInt(packet, 121); // NetworkChunkPublisherUpdate

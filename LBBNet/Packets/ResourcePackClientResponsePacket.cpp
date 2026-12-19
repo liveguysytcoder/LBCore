@@ -230,9 +230,11 @@ void sendSpawnSequencePhase2(int sock, sockaddr_in clientAddr, ClientState& stat
     // Stage (2): session.go Session.Spawn() -- SendHealth, SendExperience,
     // SendFood -- 3 DIFFERENT UpdateAttributes
     // sends, not repeats of the same one.
-    sendUpdateAttributesHealth(sock, clientAddr, state, /*health*/20.0f, /*maxHealth*/20.0f, /*absorption*/0.0f);
+    sendUpdateAttributesHealth(sock, clientAddr, state, state.vit.health, state.vit.maxHealth, /*absorption*/0.0f);
     sendUpdateAttributesExperience(sock, clientAddr, state, /*level*/0, /*progress*/0.0f);
-    sendUpdateAttributesFood(sock, clientAddr, state, /*food*/20, /*saturation*/0.0f, /*exhaustion*/0.0f);
+    sendUpdateAttributesFood(sock, clientAddr, state, state.vit.food, state.vit.saturation, /*exhaustion*/0.0f);
+    state.vit.sentHealth = state.vit.health; state.vit.sentFood = state.vit.food; state.vit.sentSaturation = state.vit.saturation;
+    state.vit.graceTicks = 60;      // three seconds without damage after joining
 
     // chunkLoader.Move(tx, pos) -- queues the player's chunk area to load,
     // sends NO packet itself. This project's equivalent: mark the player

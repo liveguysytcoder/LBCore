@@ -1,3 +1,5 @@
+#include "../Server/Survival.h"
+#include "DimensionChange.h"
 #include "PlayerAuthInputPacket.h"
 #include "DataTypeHelper.h"
 #include "Multiplayer.h"
@@ -33,6 +35,16 @@ void handlePlayerAuthInput(int sock, sockaddr_in clientAddr, ClientState& state,
         sendSpawnSequencePhase2(sock, clientAddr, state,
             "first PlayerAuthInput (client did NOT send SetLocalPlayerAsInitialised)");
 
+    if (state.vit.dead) return;             // on the death screen: nothing the client does counts until it respawns
+
+    // After a dimension change, positions still coming from the old place are ignored.
+    if (state.dimensionPending) {
+        const float dx = posX - state.posX, dz = posZ - state.posZ;
+        const float dy = posY - state.posY;
+        if ((dx * dx + dz * dz > 16.0f * 16.0f || fabsf(dy) > 32.0f) && ++state.dimensionPendingInputs < 200) return;
+        state.dimensionPending = false;
+    }
+
     bool moved = !state.receivedAuthInput
               || fabsf(posX - state.posX) > 0.001f || fabsf(posY - state.posY) > 0.001f
               || fabsf(posZ - state.posZ) > 0.001f || fabsf(yaw - state.yaw) > 0.01f
@@ -45,6 +57,8 @@ void handlePlayerAuthInput(int sock, sockaddr_in clientAddr, ClientState& state,
     state.posZ = posZ;
     state.headYaw = headYaw;
     state.receivedAuthInput = true;
+    survival::onMove(state);                // falling, sprint exhaustion
+    if (rescueFromVoid(sock, clientAddr, state)) return;
 
     // ---- extended fields (best effort; a misparse here must never lose the
     // position update above, so failures are swallowed) ----
@@ -76,7 +90,6 @@ void handlePlayerAuthInput(int sock, sockaddr_in clientAddr, ClientState& state,
             state.deltaY = readFloat(data, offset);
             state.deltaZ = readFloat(data, offset);
 
-            const size_t dbgTailStart = offset;
             // ---- optional sections, in wire order, each present only when its input flag is set ----
             // 34 PerformItemInteraction: block placing / right-click happen HERE, not in a separate packet.
             if (flags.test(34)) {

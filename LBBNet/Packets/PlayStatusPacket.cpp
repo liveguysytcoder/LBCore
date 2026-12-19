@@ -5,7 +5,7 @@
 
 using namespace std;
 
-void sendPlayStatus(int sock, sockaddr_in clientAddr, ClientState& state, PlayStatusType status) {
+void sendPlayStatus(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state, PlayStatusType status) {
     // Gamepacket header (varint) for PlayStatus = 0x02, followed by a
     // single "Int (big-endian)" Status field (field index 0) — both
     // confirmed directly against Mojang's official PlayStatusPacket doc.

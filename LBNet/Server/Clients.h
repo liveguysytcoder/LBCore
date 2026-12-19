@@ -1,4 +1,5 @@
 #pragma once
+#include "../../LBBNet/World/Dimension.h"
 #include <iostream>
 #include <map>
 #include <set>
@@ -138,6 +139,15 @@ struct ClientState {
     // This client's synthesized connection handle (see top of file), stored so the server can send to it from
     // code running on behalf of a DIFFERENT client (chat, other players).
     sockaddr_in addr{};
+    // Which dimension the player is in (World/Dimension.h). Saved with the player.
+    int dimension = kOverworld;
+    // Set after a dimension change until the client reports a position near the arrival point; positions
+    // it still sends from the old dimension are ignored meanwhile.
+    bool dimensionPending = false;
+    int dimensionPendingInputs = 0;
+    // Where the player stood when leaving the Overworld (feet), to return there.
+    bool hasReturn = false;
+    float returnX = 0, returnY = 0, returnZ = 0;
     // The id every OTHER client uses for this player (AddPlayer/MovePlayer/
     // RemoveActor). A player's own view of itself is always id 1 (StartGame).
     int64_t entityId = 0;
@@ -237,6 +247,30 @@ struct ClientState {
     float savedX = 0, savedY = 0, savedZ = 0, savedYaw = 0, savedPitch = 0;
     // Pose flags last broadcast to other players (sneak/sprint), to send changes only.
     int64_t lastPoseFlags = 0;
+
+    // Health, hunger and the timers behind damage (LBBNet/Server/Survival.h).
+    struct Vitals {
+        float health = 20.0f, maxHealth = 20.0f;
+        int food = 20;
+        float saturation = 5.0f, exhaustion = 0.0f;
+        bool dead = false;            // died; frozen until the client answers the death screen
+        int hurtTicks = 0;            // invulnerability frames left after a hit
+        float lastDamage = 0.0f;
+        int graceTicks = 0;           // no damage after joining, respawning or changing dimension
+        float fallDistance = 0.0f;
+        bool havePrev = false;
+        float prevX = 0, prevY = 0, prevZ = 0, prevDy = 0;   // last eye position seen
+        int airSupply = 300, sentAir = 300;
+        int fireTicks = 0;
+        int regenTimer = 0;
+        bool gliding = false;
+        float sentHealth = -1.0f, sentSaturation = -1.0f;   // what the client was last told
+        int sentFood = -1;
+        bool sentOnFire = false;
+    } vit;
+    // When the lobby protection last told this player "you can't do that", per action (0 = never).
+    // See Protection.h; keeps a held mouse button from flooding the chat.
+    int64_t protectionNoticeMs[8] = {};
 };
 
 string getClientKey(sockaddr_in clientAddr);
@@ -254,6 +288,11 @@ ClientState* findExistingClient(sockaddr_in clientAddr);
 
 // Calls fn for every connected client (used for broadcasts).
 void forEachClient(const function<void(ClientState&)>& fn);
+
+// Only the players in currentDimension(): for everything that happens at a place in the world.
+inline void forEachViewer(const function<void(ClientState&)>& fn) {
+    forEachClient([&](ClientState& c) { if (c.dimension == currentDimension()) fn(c); });
+}
 
 // Number of currently connected clients. Atomic because the HTTP signaling
 // thread reads it (GET /v1/join reports the player count).

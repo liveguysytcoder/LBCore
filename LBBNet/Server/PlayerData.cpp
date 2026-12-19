@@ -126,6 +126,9 @@ void initPlayerData(const string& worldPath) {
 void loadPlayerData(ClientState& s) {
     s.gameMode = gm::defaultMode();
     s.hasSavedPosition = false;
+    s.dimension = kOverworld;
+    s.hasReturn = false;
+    s.vit = ClientState::Vitals();
     const string path = pathFor(s);
 
     vector<uint8_t> raw;
@@ -147,6 +150,30 @@ void loadPlayerData(ClientState& s) {
             array<ClientState::ItemStackSlot, 4> armor;
             for (auto& it : armor) it = readSlot(r);
 
+            int dimension = kOverworld;
+            bool hasReturn = false;
+            float rx = 0, ry = 0, rz = 0;
+            try {
+                dimension = validDimension(r.u8());
+                hasReturn = r.u8() != 0;
+                rx = r.f32(); ry = r.f32(); rz = r.f32();
+            } catch (const exception&) {
+                dimension = kOverworld;   // an older file
+                hasReturn = false;
+            }
+
+            float health = 20.0f, saturation = 5.0f;
+            int food = 20;
+            bool wasDead = false;
+            try {
+                health = r.f32();
+                food = r.u8();
+                saturation = r.f32();
+                wasDead = r.u8() != 0;
+            } catch (const exception&) {
+                health = 20.0f; food = 20; saturation = 5.0f; wasDead = false;   // an older file
+            }
+
             // Everything decoded: only now touch the live state.
             if (gm::isValid(mode) && !getConfig().forceGamemode) s.gameMode = mode;
             s.selectedHotbarSlot = hotbar < 9 ? hotbar : 0;
@@ -159,6 +186,20 @@ void loadPlayerData(ClientState& s) {
                 s.hasSavedPosition = true;
                 s.savedX = px; s.savedY = py; s.savedZ = pz;
                 s.savedYaw = yaw; s.savedPitch = pitch;
+                s.dimension = dimension;   // only together with the position that belongs to it
+            }
+            if (hasReturn && isfinite(rx) && isfinite(ry) && isfinite(rz)) {
+                s.hasReturn = true;
+                s.returnX = rx; s.returnY = ry; s.returnZ = rz;
+            }
+            if (wasDead) {          // left on the death screen: comes back alive at the world spawn
+                s.hasSavedPosition = false;
+                s.dimension = kOverworld;
+                s.hasReturn = false;
+            } else if (isfinite(health) && health > 0.0f && health <= 20.0f && food >= 0 && food <= 20 && isfinite(saturation)) {
+                s.vit.health = health;
+                s.vit.food = food;
+                s.vit.saturation = saturation < 0 ? 0 : (saturation > 20 ? 20 : saturation);
             }
             cout << "[PlayerData] Loaded " << path << " (" << gm::name(s.gameMode) << ")\n";
         } catch (const exception& e) {
@@ -197,6 +238,11 @@ void savePlayerData(const ClientState& s) {
     for (const auto& it : s.mainInventory) writeSlot(w, it);
     writeSlot(w, s.offhandItem);
     for (const auto& it : s.armorItems) writeSlot(w, it);
+    // Appended later, so files from before dimensions simply end here.
+    w.u8(uint8_t(s.dimension));
+    w.u8(s.hasReturn ? 1 : 0);
+    w.f32(s.returnX); w.f32(s.returnY); w.f32(s.returnZ);
+    w.f32(s.vit.health); w.u8(uint8_t(s.vit.food)); w.f32(s.vit.saturation); w.u8(s.vit.dead ? 1 : 0);
 
     const string tmp = path + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");

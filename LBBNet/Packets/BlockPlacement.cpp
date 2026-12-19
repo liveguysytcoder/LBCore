@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace {
-enum Layout { L_NONE = -1, L_AXIS, L_HALF, L_CARDINAL, L_FACING, L_DIRECTION, L_STAIRS, L_STAIRS_CARD, L_COUNT };
+enum Layout { L_NONE = -1, L_AXIS, L_HALF, L_CARDINAL, L_FACING, L_DIRECTION, L_STAIRS, L_STAIRS_CARD, L_STAIRS_CORNER, L_COUNT };
 
 typedef vector<pair<string, BlockStateValue>> States;
 
@@ -26,13 +26,17 @@ States build(Layout l, int v, bool upsideDown) {
                                   {"weirdo_direction", BlockStateValue::ofInt(v)}};
         case L_STAIRS_CARD: return {{"upside_down_bit", BlockStateValue::ofByte(upsideDown)},
                                     {"minecraft:cardinal_direction", BlockStateValue::ofString(kCard[v])}};
+        // Current stairs also carry a corner state; "none" is a straight stair.
+        case L_STAIRS_CORNER: return {{"upside_down_bit", BlockStateValue::ofByte(upsideDown)},
+                                      {"weirdo_direction", BlockStateValue::ofInt(v)},
+                                      {"minecraft:corner", BlockStateValue::ofString("none")}};
         default: return {};
     }
 }
 int valueCount(Layout l) {
     switch (l) {
         case L_AXIS: return 3; case L_HALF: return 2; case L_CARDINAL: return 4;
-        case L_FACING: return 6; case L_DIRECTION: return 4; case L_STAIRS: return 4; case L_STAIRS_CARD: return 4;
+        case L_FACING: return 6; case L_DIRECTION: return 4; case L_STAIRS: return 4; case L_STAIRS_CARD: return 4; case L_STAIRS_CORNER: return 4;
         default: return 0;
     }
 }
@@ -47,7 +51,7 @@ Found& discover(const string& name, int32_t itemHash) {
     Found f;
     for (int l = 0; l < L_COUNT && f.layout == L_NONE; l++)
         for (int v = 0; v < valueCount((Layout)l) && f.layout == L_NONE; v++)
-            for (int ud = 0; ud < ((l == L_STAIRS || l == L_STAIRS_CARD) ? 2 : 1); ud++)
+            for (int ud = 0; ud < ((l == L_STAIRS || l == L_STAIRS_CARD || l == L_STAIRS_CORNER) ? 2 : 1); ud++)
                 if (computeBlockHash(name, build((Layout)l, v, ud)) == itemHash) { f.layout = (Layout)l; break; }
     return cache[key] = f;
 }
@@ -102,6 +106,8 @@ int32_t orientedBlockHash(const string& name, int32_t itemHash, const PlaceConte
         }
         case L_STAIRS:
             return computeBlockHash(name, build(L_STAIRS, cardToWeirdo(look), upperHalf(c)));
+        case L_STAIRS_CORNER:
+            return computeBlockHash(name, build(L_STAIRS_CORNER, cardToWeirdo(look), upperHalf(c)));
         case L_STAIRS_CARD:
             return computeBlockHash(name, build(L_STAIRS_CARD, look, upperHalf(c)));
         default:
@@ -121,9 +127,13 @@ bool blockIsReplaceable(const string& n) {
 bool blockIsPassable(const string& n) {
     string s = n.rfind("minecraft:", 0) == 0 ? n.substr(10) : n;
     if (blockIsReplaceable(n)) return true;
+    // Full blocks whose names contain one of the words below (maps are full of them): a mushroom stem, a redstone lamp or
+    // ore, mangrove roots, a cake with a candle. They are solid, so a player cannot stand inside them.
+    if (s.find("mushroom_stem") != string::npos || s.find("redstone_lamp") != string::npos || s.find("_ore") != string::npos ||
+        s.find("mangrove_roots") != string::npos || s.find("candle_cake") != string::npos) return false;
     static const char* contains[] = {"torch", "sapling", "flower", "tulip", "orchid", "allium", "azure_bluet", "cornflower", "poppy",
         "dandelion", "lily", "carpet", "button", "lever", "sign", "rail", "ladder", "banner", "candle", "wire", "pressure_plate",
-        "mushroom", "crop", "wheat", "seeds", "sprouts", "roots", "coral_fan", "pink_petals", "sweet_berry", "tripwire", "redstone",
+        "mushroom", "crop", "wheat", "seeds", "sprouts", "roots", "coral_fan", "pink_petals", "sweet_berry", "tripwire",
         "bamboo_sapling", "propagule", "pitcher_crop", "torchflower", "rose", "peony", "lilac", "sunflower", "cobweb", "web", "pane_glass_none"};
     for (const char* e : contains) if (s.find(e) != string::npos && s.find("block") == string::npos) return true;
     return false;

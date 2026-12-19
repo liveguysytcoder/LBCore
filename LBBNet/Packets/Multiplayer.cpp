@@ -1,3 +1,5 @@
+#include "../World/ImportedWorld.h"
+#include "../World/SpawnPoint.h"
 #include "Multiplayer.h"
 #include "GameMode.h"
 #include "DataTypeHelper.h"
@@ -8,6 +10,7 @@
 #include "NetworkChunkPublisherUpdatePacket.h"
 #include "../../LBNet/Server/Server.h"
 #include "../Server/Permissions.h"
+#include "../Server/Protection.h"
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
@@ -21,7 +24,10 @@ namespace {
 // world spawn until the first input arrives.
 void playerPosition(const ClientState& s, float& x, float& y, float& z) {
     if (s.receivedAuthInput) { x = s.posX; y = s.posY; z = s.posZ; }
-    else                     { x = 0.0f;   y = 4.0f + 1.62f;   z = 0.0f;   } // eye position (feet at 4.0 = top of the grass)
+    else {
+        worldSpawnFeet(x, y, z);   // level.dat's spawn (or the nearest safe spot)
+        y += 1.62f;                // eye position
+    }
 }
 
 // Empty ItemInstance, byte-for-byte the same encoding InventoryContentPacket
@@ -45,11 +51,13 @@ void writeEmptyItemInstance(vector<uint8_t>& p) {
 // numbers are positions in that bitset: 1 = sneaking, 3 = sprinting.
 constexpr int kFlagSneaking = 1;
 constexpr int kFlagSprinting = 3;
+constexpr int kFlagOnFire = 0;
 
 int64_t poseFlagsOf(const ClientState& s) {
     int64_t f = 0;
     if (s.isSneaking)  f |= (int64_t)1 << kFlagSneaking;
     if (s.isSprinting) f |= (int64_t)1 << kFlagSprinting;
+    if (s.vit.fireTicks > 0) f |= (int64_t)1 << kFlagOnFire;
     return f;
 }
 
@@ -70,7 +78,7 @@ void writeAbilityData(vector<uint8_t>& p, const ClientState& s) {
     writeVarInt(p, 1);           // layers
     writeUShort(p, 1);           // base layer
     writeUInt(p, gm::allowedAbilities(s.gameMode, s.isOperator));   // abilities allowed
-    writeUInt(p, gm::enabledAbilities(s.gameMode, s.isOperator));   // abilities enabled
+    writeUInt(p, protect::enabledAbilities(s));   // abilities enabled (lobby protection applied)
     writeFloat(p, 0.05f);        // fly speed
     writeFloat(p, 0.05f);        // vertical fly speed
     writeFloat(p, 0.1f);         // walk speed
@@ -147,11 +155,12 @@ void announcePlayerJoined(ClientState& joining) {
         if (&other == &joining || !other.spawned) return;
         others++;
         // Existing player -> joining player (queued; caller flushes the batch).
+        const bool sameDimension = other.dimension == joining.dimension;
         sendPlayerListAddOf(joining, other, other.entityId);
-        queueGamePacket(joining, buildAddPlayer(other));
+        if (sameDimension) queueGamePacket(joining, buildAddPlayer(other));
         // Joining player -> existing player (sent now).
         sendPlayerListAddOf(other, joining, joining.entityId);
-        queueGamePacket(other, buildAddPlayer(joining));
+        if (sameDimension) queueGamePacket(other, buildAddPlayer(joining));
         sendJoinMessage(serverSocket, other.addr, other, joining.displayName);
         flushGamePackets(serverSocket, other.addr, other);
     });
@@ -177,6 +186,7 @@ void broadcastPlayerLeft(ClientState& leaving) {
 }
 
 void broadcastPoseIfChanged(ClientState& s) {
+    DimensionScope scope(s.dimension);
     if (!s.spawned) return;
     const int64_t flags = poseFlagsOf(s);
     if (flags == s.lastPoseFlags) return;
@@ -192,7 +202,7 @@ void broadcastPoseIfChanged(ClientState& s) {
     writeVarInt(p, 0);                           // int properties
     writeVarInt(p, 0);                           // float properties
     writeVarInt64(p, s.lastAuthInputTick);       // tick
-    forEachClient([&](ClientState& other) {
+    forEachViewer([&](ClientState& other) {
         if (&other == &s || !other.spawned) return;
         queueGamePacket(other, p);
         flushGamePackets(serverSocket, other.addr, other);
@@ -200,9 +210,10 @@ void broadcastPoseIfChanged(ClientState& s) {
 }
 
 void broadcastMovement(ClientState& mover) {
+    DimensionScope scope(mover.dimension);
     if (!mover.spawned) return;
     vector<uint8_t> pk = buildMovePlayer(mover);
-    forEachClient([&](ClientState& c) {
+    forEachViewer([&](ClientState& c) {
         if (&c == &mover || !c.spawned) return;
         queueGamePacket(c, pk);
         flushGamePackets(serverSocket, c.addr, c);
@@ -309,9 +320,32 @@ void handleAnimate(ClientState& state, const vector<uint8_t>& data, size_t& offs
     if (hasSwing) writeString(p, swing);
     writeUByte(p, hand);                         // Hand (NEW in 2225)
 
-    forEachClient([&](ClientState& c) {
+    DimensionScope scope(state.dimension);
+    forEachViewer([&](ClientState& c) {
         if (&c == &state || !c.spawned) return;
         queueGamePacket(c, p);
+        flushGamePackets(serverSocket, c.addr, c);
+    });
+}
+
+void hideFromDimension(ClientState& mover) {
+    DimensionScope scope(mover.dimension);
+    vector<uint8_t> remove;
+    writeVarInt(remove, 14); // RemoveActor
+    writeZigZag64(remove, mover.entityId);
+    forEachViewer([&](ClientState& c) {
+        if (&c == &mover || !c.spawned) return;
+        queueGamePacket(c, remove);
+        flushGamePackets(serverSocket, c.addr, c);
+    });
+}
+
+void showInDimension(ClientState& mover) {
+    DimensionScope scope(mover.dimension);
+    forEachViewer([&](ClientState& c) {
+        if (&c == &mover || !c.spawned) return;
+        queueGamePacket(mover, buildAddPlayer(c));
+        queueGamePacket(c, buildAddPlayer(mover));
         flushGamePackets(serverSocket, c.addr, c);
     });
 }

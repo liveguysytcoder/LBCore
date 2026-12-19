@@ -29,7 +29,7 @@ void writeEmptyCompoundList(vector<uint8_t>& buf, const string& name) {
 
 } // namespace
 
-void sendJigsawStructureData(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendJigsawStructureData(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     vector<uint8_t> packet;
     writeVarInt(packet, 313);
 

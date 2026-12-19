@@ -1,7 +1,15 @@
 #include "LBBNet/World/WorldEdits.h"
 #include "LBBNet/World/Gravity.h"
+#include "LBBNet/World/Liquids.h"
+#include "LBBNet/World/EntitySave.h"
+#include "LBBNet/World/WorldState.h"
 #include "LBBNet/Server/Permissions.h"
 #include "LBBNet/Server/PlayerData.h"
+#include "LBBNet/World/ImportedWorld.h"
+#include "LBBNet/World/MapEntities.h"
+#include "LBBNet/World/SpawnPoint.h"
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include "LBNet/Server/ServerManager.h"
 #include "LBBNet/Server/ServerManager.h"
@@ -36,12 +44,48 @@ int main() {
     // "worlds/World", or "worlds/MySurvivalMap" if you changed it. Same
     // convention as PocketMine and most other server software, instead
     // of dumping a world folder directly next to the executable.
-    const string worldPath = "worlds/" + getConfig().levelName;
+    string worldPath = "worlds/" + getConfig().levelName;
+
+    // Map import: `import-world=`, else worlds/<level-name>.mcworld, else a vanilla world folder
+    // dropped in as worlds/<level-name>. The map is only read; LBCore's own data for it goes
+    // into a separate folder.
+    string mapSource = getConfig().importWorld;
+    if (mapSource.empty() && ifstream(worldPath + ".mcworld").good()) mapSource = worldPath + ".mcworld";
+    if (mapSource.empty() && isVanillaWorldFolder(worldPath)) mapSource = worldPath;
+    // A vanilla world folder (they carry levelname.txt) that could not be imported must not be
+    // opened as LBCore's own storage, because that would write into it.
+    if (mapSource.empty() && ifstream(worldPath + "/levelname.txt").good()) {
+        cout << "[Import] ERROR: " << worldPath << " looks like a vanilla world but no chunks could be read from it. "
+                "Not touching it.\n";
+        platformShutdown();
+        return 1;
+    }
+    while (mapSource.size() > 1 && (mapSource.back() == '/' || mapSource.back() == '\\')) mapSource.pop_back();
+    if (!mapSource.empty()) {
+        const string stem = filesystem::path(mapSource).stem().string();
+        worldPath = "worlds/" + getConfig().levelName + "_import_" + stem;
+        applyPendingReset(worldPath, mapSource);
+        mapSource = prepareWorkingMap(mapSource, worldPath);
+        try {
+            loadImportedWorld(mapSource);
+        } catch (const exception& e) {
+            cout << "[Import] ERROR: cannot load \"" << mapSource << "\": " << e.what() << "\n";
+            platformShutdown();
+            return 1;
+        }
+        {
+            ImportedEntityRecords entityRecords = takeImportedEntityRecords();   // always released, shown only if enabled
+            if (getConfig().mapEntities) loadMapEntities(std::move(entityRecords));
+            else cout << "[MapEntities] disabled by map-entities=false\n";
+        }
+        cout << "[Import] Server data for this map is kept in " << worldPath << "\n";
+    }
 
     // Checked BEFORE openOrCreateWorld touches anything, so this reflects
     // whether a world was already sitting here (e.g. a real/downloaded
     // vanilla map you dropped in) as opposed to one LBCore itself
     // generated on a previous run.
+    if (mapSource.empty()) applyPendingReset(worldPath, "");
     bool worldAlreadyExisted = worldFolderExists(worldPath);
 
     // Stage 1 diagnostic (see RealChunkKeys.h): only meaningful for a
@@ -60,7 +104,7 @@ int main() {
     // with "already held by process". This diagnostic is read-only and
     // opens/closes its own short-lived handle, so it only works while
     // nothing else has the directory open yet.
-    if (worldAlreadyExisted) {
+    if (worldAlreadyExisted && !importedWorldActive()) {
         scanAndReportWorldChunkKeys(worldPath);
     }
 
@@ -76,13 +120,19 @@ int main() {
     // must run after the diagnostic scan above, never before.
     openOrCreateWorld(worldPath, getConfig().levelName,
                        /*spawnX=*/0, /*spawnY=*/4, /*spawnZ=*/0);
-    loadBlockEdits(worldPath); // restore placed/broken blocks from worlds/<level>/block_edits.bin
+    loadBlockEdits(worldPath);
+    liquid::load(worldPath);   // waterlogging + unfinished flow; must come after loadBlockEdits // restore placed/broken blocks from worlds/<level>/block_edits.bin
+    loadBlockData(worldPath);
     settleLooseGravityBlocksNow(); // saved sand/gravel/... floating in mid-air drops to the ground
+    // Where players join and respawn: level.dat's spawn, or the nearest safe spot. After the block edits are
+    // loaded, so a spawn players built over or dug out is judged as it is now.
+    initWorldSpawn(worldPath, [](int32_t x, int32_t y, int32_t z) { return trueBlockAt(x, y, z); }, chunkHasEdits);
 
     // Who is an operator (permissions.json + `operators=`), and where players' inventories
     // are saved (worlds/<level>/players/). Both must be ready before the first login.
     perm::load();
     initPlayerData(worldPath);
+    loadEntities(worldPath); // dropped items and falling blocks from the last run
 
     LBBStart();
     LBStart();

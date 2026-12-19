@@ -11,7 +11,7 @@ extern const size_t kItemRegistryBodyLen;
 extern const unsigned char kItemRegistryBodyLegacy[];
 extern const size_t kItemRegistryBodyLegacyLen;
 
-void sendItemRegistry(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendItemRegistry(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     // Gamepacket header (varint) for ItemRegistry = 162 (0xA2), followed by
     // the pre-encoded array of all vanilla items (2080 in 26.60) -- see
     // ItemRegistryData.cpp for the real per-item field layout (name,
@@ -36,7 +36,7 @@ void sendItemRegistry(int sock, sockaddr_in clientAddr, ClientState& state) {
     cout << "[Bedrock] Sent ItemRegistry (" << len << " bytes, 2080 items, " << (legacy ? "all legacy" : "vanilla version flags") << ")\n";
 }
 
-void sendEmptyItemRegistry(int sock, sockaddr_in clientAddr, ClientState& state) {
+void sendEmptyItemRegistry(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& state) {
     vector<uint8_t> packet;
     writeVarInt(packet, 162); // ItemRegistry
     writeVarInt(packet, 0);   // Item Data: array count = 0 (no custom items)
