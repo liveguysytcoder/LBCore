@@ -553,6 +553,16 @@ static void draw(ClientState& p, int ticks) {
     rangedUse::onRelease(p);
 }
 static bool loaded(const Slot& s) { string n; int a; return itemrules::chargedItem(s.nbt, n, a); }
+// Sets LB_RANGED_NO_START, or removes it when value is null. MSVC has no setenv / unsetenv.
+static void setNoStart(const char* value) {
+#ifdef _WIN32
+    _putenv_s("LB_RANGED_NO_START", value ? value : "");      // an empty value removes it
+#else
+    if (value) setenv("LB_RANGED_NO_START", value, 1);
+    else unsetenv("LB_RANGED_NO_START");
+#endif
+}
+
 static void testUse() {
     {
         ClientState& p = archer("bow");
@@ -564,13 +574,13 @@ static void testUse() {
         ClientState& p = archer("bow");
         draw(p, 1);
         CHECK(projectiles::count() == 0 && p.mainInventory[5].count == 10 && itemrules::damageOf(p.mainInventory[0]) == 0);
-        unsetenv("LB_RANGED_NO_START");
+        setNoStart(nullptr);
         rangedUse::onRelease(p);                                   // no start
         CHECK(projectiles::count() == 0 && p.mainInventory[5].count == 10);
-        setenv("LB_RANGED_NO_START", "1", 1);
+        setNoStart("1");
         rangedUse::onRelease(p);
         CHECK(projectiles::count() == 1 && p.mainInventory[5].count == 9);
-        unsetenv("LB_RANGED_NO_START");
+        setNoStart(nullptr);
     }
     {
         ClientState& p = archer("bow");
@@ -719,7 +729,7 @@ int main() {
     g_dir = fs::temp_directory_path() / "lbcore_projectiles_test";
     fs::remove_all(g_dir);
     fs::create_directories(g_dir);
-    unsetenv("LB_RANGED_NO_START");
+    setNoStart(nullptr);
     testNoEntityFile();                  // first: no other module holds anything yet
     testRules();
     testFlight();
