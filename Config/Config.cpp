@@ -54,6 +54,7 @@ static bool writeDefaultConfig(const string& path) {
            "# (or 0 | 1 | 2 | 6). Controls abilities, flying, block break/place and the\n"
            "# creative item menu, and is also what the server list shows.\n"
         << "gamemode=" << d.gamemode << "\n"
+        << "# Most players online at once (1 or more). Operators can still join a full server.\n"
         << "max-players=" << d.maxPlayers << "\n"
         << "protocol-version=" << d.protocolVersion << "\n"
         << "version-name=" << d.versionName << "\n"
@@ -86,10 +87,23 @@ static bool writeDefaultConfig(const string& path) {
            "# ...) or change/damage decorations (item frames, armor stands, paintings). Everyone else can\n"
            "# only look. Set to false to let every player build.\n"
         << "lobby-protection=" << (d.lobbyProtection ? "true" : "false") << "\n"
+        << "\n# crafting=false: no recipes are sent to players and crafting does nothing (inventory grid and crafting table).\n"
+        << "crafting=" << (d.crafting ? "true" : "false") << "\n"
+        << "\n# Day and night: auto = follow the map's gamerule (on when the map has none), true = the day always runs, false = time stands still.\n"
+        << "daylight-cycle=" << (d.daylightCycle < 0 ? "auto" : (d.daylightCycle ? "true" : "false")) << "\n"
+        << "# Rain and thunder: auto = follow the map's gamerule (on when the map has none), true = the weather changes by itself,\n"
+           "# false = it only changes with /weather.\n"
+        << "weather-cycle=" << (d.weatherCycle < 0 ? "auto" : (d.weatherCycle ? "true" : "false")) << "\n"
         << "# false: players keep the game mode they left with. true: always reset to `gamemode=` on join.\n"
         << "force-gamemode=" << (d.forceGamemode ? "true" : "false") << "\n"
         << "# How often (seconds) every online player's inventory/position is saved.\n"
         << "autosave-interval=" << d.autosaveSeconds << "\n"
+        << "\n# Whitelist: true = only players in whitelist.json (and operators) can join. Manage it with\n"
+           "# /whitelist add|remove|list <player>. Bans are kept in banned-players.json (/ban, /unban, /banlist).\n"
+        << "white-list=" << (d.whitelist ? "true" : "false") << "\n"
+        << "# Message every player sees when they join. {player} {online} {max} are filled in, \\n starts a\n"
+           "# new line. Leave empty for no message.\n"
+        << "server-message=" << d.serverMessage << "\n"
         << "\n# Survival rules. damage=false: players take no damage and lose no hunger (for lobbies).\n"
            "# pvp=false: players cannot hurt each other. /kill (operators) always works.\n"
            "# keep-inventory=true: a player who dies keeps their items.\n"
@@ -99,7 +113,37 @@ static bool writeDefaultConfig(const string& path) {
         << "\n# Vanilla water and lava flow. Liquids that come with a map stay still until a block next to them changes.\n"
         << "liquid-flow=" << (d.liquidFlow ? "true" : "false") << "\n"
         << "# Most liquid updates per game tick (1-512). Lower = easier on the phone, slower flow.\n"
-        << "liquid-updates-per-tick=" << d.liquidUpdatesPerTick << "\n";
+        << "liquid-updates-per-tick=" << d.liquidUpdatesPerTick << "\n"
+        << "\n# Most server mobs at once, all dimensions together (0-1000, 0 = none can be spawned).\n"
+        << "max-mobs=" << d.maxMobs << "\n"
+        << "# Most mob show/hide updates per tick over all players (1-512). Lower = easier on the phone.\n"
+        << "mob-updates-per-tick=" << d.mobUpdatesPerTick << "\n"
+        << "# false = mobs do not wander (they still flee when hurt, fall and float).\n"
+        << "mob-wander=" << (d.mobWander ? "true" : "false") << "\n"
+        << "# Most mobs moved per game tick (1-1000). Above this they take turns and move more slowly.\n"
+        << "mob-physics-per-tick=" << d.mobPhysicsPerTick << "\n"
+        << "# Path searches per game tick (0 = no pathfinding), places examined per search, longest path in blocks.\n"
+        << "mob-path-searches-per-tick=" << d.mobPathSearchesPerTick << "\n"
+        << "mob-path-max-nodes=" << d.mobPathMaxNodes << "\n"
+        << "mob-path-max-length=" << d.mobPathMaxLength << "\n"
+        << "# true = mobs walking a path go through doors that open by hand (players see the door open and shut).\n"
+        << "mob-open-doors=" << (d.mobOpenDoors ? "true" : "false") << "\n"
+        << "# Farm animals appear near players on grass, in daylight or torch light, and leave again.\n"
+        << "natural-spawning=" << (d.naturalSpawning ? "true" : "false") << "\n"
+        << "# Most naturally spawned mobs at once (max-mobs still applies).\n"
+        << "natural-mob-cap=" << d.naturalMobCap << "\n"
+        << "# Natural mobs farther than this from every player are removed (32-256 blocks).\n"
+        << "mob-despawn-distance=" << d.mobDespawnDistance << "\n"
+        << "# Can non-operators hurt mobs? auto = as lobby-protection says, false = never, true = yes.\n"
+        << "visitors-can-hurt-mobs=auto\n"
+        << "# auto (the map's own setting, else normal), peaceful, easy, normal or hard.\n"
+        << "difficulty=auto\n"
+        << "# true: a map's own mobs of supported types are loaded the first time it is served.\n"
+        << "import-map-mobs=true\n"
+        << "\n# Console output. true = show every debug line. false = quiet console: only players joining and leaving,\n"
+           "# chat, and your console commands. lbcore.log.txt always keeps everything. Switch while running by typing\n"
+           "# debug on / debug off into the console.\n"
+        << "debug-logs=" << (d.debugLogs ? "true" : "false") << "\n";
     return out.good();
 }
 
@@ -156,6 +200,8 @@ void loadConfig(const string& path) {
                 g_config.gamemode = value;
             } else if (key == "max-players") {
                 g_config.maxPlayers = stoi(value);
+                if (g_config.maxPlayers < 1) g_config.maxPlayers = 1;       // 0 or less would lock everybody out
+                if (g_config.maxPlayers > 1000) g_config.maxPlayers = 1000;
             } else if (key == "protocol-version") {
                 g_config.protocolVersion = stoi(value);
             } else if (key == "version-name") {
@@ -174,8 +220,22 @@ void loadConfig(const string& path) {
                 g_config.operators = value;
             } else if (key == "default-player-permission-level") {
                 g_config.defaultPermission = value;
+            } else if (key == "daylight-cycle") {
+                if (value == "auto") g_config.daylightCycle = -1;
+                else g_config.daylightCycle = (value == "false" || value == "0" || value == "no" || value == "off") ? 0 : 1;
+            } else if (key == "weather-cycle") {
+                if (value == "auto") g_config.weatherCycle = -1;
+                else g_config.weatherCycle = (value == "false" || value == "0" || value == "no" || value == "off") ? 0 : 1;
+            } else if (key == "crafting") {
+                g_config.crafting = !(value == "false" || value == "0" || value == "no" || value == "off");
             } else if (key == "lobby-protection") {
                 g_config.lobbyProtection = !(value == "false" || value == "0" || value == "no" || value == "off");
+            } else if (key == "white-list" || key == "allow-list") {
+                g_config.whitelist = (value == "true" || value == "1" || value == "yes" || value == "on");
+            } else if (key == "server-message") {
+                g_config.serverMessage = value.size() > 1000 ? value.substr(0, 1000) : value;
+            } else if (key == "debug-logs" || key == "debug") {
+                g_config.debugLogs = !(value == "false" || value == "0" || value == "no" || value == "off");
             } else if (key == "damage") {
                 g_config.damage = !(value == "false" || value == "0" || value == "no" || value == "off");
             } else if (key == "pvp") {
@@ -192,6 +252,48 @@ void loadConfig(const string& path) {
             } else if (key == "liquid-updates-per-tick") {
                 int v = stoi(value);
                 g_config.liquidUpdatesPerTick = v < 1 ? 1 : (v > 512 ? 512 : v);
+            } else if (key == "max-mobs") {
+                int v = stoi(value);
+                g_config.maxMobs = v < 0 ? 0 : (v > 1000 ? 1000 : v);
+            } else if (key == "mob-updates-per-tick") {
+                int v = stoi(value);
+                g_config.mobUpdatesPerTick = v < 1 ? 1 : (v > 512 ? 512 : v);
+            } else if (key == "mob-path-searches-per-tick") {
+                const int v = std::stoi(value);
+                g_config.mobPathSearchesPerTick = v < 0 ? 0 : (v > 50 ? 50 : v);
+            } else if (key == "mob-path-max-nodes") {
+                const int v = std::stoi(value);
+                g_config.mobPathMaxNodes = v < 16 ? 16 : (v > 5000 ? 5000 : v);
+            } else if (key == "mob-path-max-length") {
+                const int v = std::stoi(value);
+                g_config.mobPathMaxLength = v < 2 ? 2 : (v > 200 ? 200 : v);
+            } else if (key == "mob-open-doors") {
+                g_config.mobOpenDoors = !(value == "false" || value == "0" || value == "no" || value == "off");
+            } else if (key == "natural-spawning") {
+                g_config.naturalSpawning = !(value == "false" || value == "0" || value == "no" || value == "off");
+            } else if (key == "natural-mob-cap") {
+                const int v = std::stoi(value);
+                g_config.naturalMobCap = v < 0 ? 0 : (v > 200 ? 200 : v);
+            } else if (key == "mob-despawn-distance") {
+                const int v = std::stoi(value);
+                g_config.mobDespawnDistance = v < 32 ? 32 : (v > 256 ? 256 : v);
+            } else if (key == "visitors-can-hurt-mobs") {
+                if (value == "true" || value == "1" || value == "yes" || value == "on") g_config.visitorsCanHurtMobs = 1;
+                else if (value == "false" || value == "0" || value == "no" || value == "off") g_config.visitorsCanHurtMobs = 0;
+                else g_config.visitorsCanHurtMobs = -1;
+            } else if (key == "difficulty") {
+                if (value == "peaceful" || value == "0") g_config.difficulty = 0;
+                else if (value == "easy" || value == "1") g_config.difficulty = 1;
+                else if (value == "normal" || value == "2") g_config.difficulty = 2;
+                else if (value == "hard" || value == "3") g_config.difficulty = 3;
+                else g_config.difficulty = -1;
+            } else if (key == "import-map-mobs") {
+                g_config.importMapMobs = !(value == "false" || value == "0" || value == "no" || value == "off");
+            } else if (key == "mob-wander") {
+                g_config.mobWander = !(value == "false" || value == "0" || value == "no" || value == "off");
+            } else if (key == "mob-physics-per-tick") {
+                int v = stoi(value);
+                g_config.mobPhysicsPerTick = v < 1 ? 1 : (v > 1000 ? 1000 : v);
             } else if (key == "enable-commands") {
                 g_config.enableCommands = (value == "true" || value == "1" || value == "yes");
             } else {

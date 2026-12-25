@@ -4,6 +4,7 @@
 #include "Dimension.h"
 #include "MapReader.h"
 #include "NbtTree.h"
+#include <cstring>
 #include <algorithm>
 #include <array>
 #include <deque>
@@ -632,12 +633,38 @@ bool spawnField(const Tag& root, const char* key, int32_t& out) {
     return true;
 }
 
+// The few whole-number level.dat values other systems look at (the day cycle gamerule, the world time). Only byte / short /
+// int / long tags are kept; anything stored another way is ignored and the vanilla default applies. The two weather
+// levels are floats and are kept as yes / no (isRaining, isThundering).
+std::map<std::string, int64_t> g_levelInts;
+
+void captureLevelInts(const Tag& root) {
+    g_levelInts.clear();
+    static const char* const kKeys[] = {"dodaylightcycle", "Time", "currentTick", "keepinventory", "pvp", "Difficulty", "mobgriefing",
+                                      "doweathercycle", "rainTime", "lightningTime"};
+    for (const char* k : kKeys) {
+        const Tag* t = root.get(k);
+        if (t && t->type >= 1 && t->type <= 4) g_levelInts[k] = t->i;
+    }
+    static const pair<const char*, const char*> kLevels[] = {{"rainLevel", "isRaining"}, {"lightningLevel", "isThundering"}};
+    for (const auto& k : kLevels) {
+        const Tag* t = root.get(k.first);
+        if (!t || t->type != 5) continue;
+        const uint32_t bits = uint32_t(t->i);
+        float level;
+        memcpy(&level, &bits, sizeof level);
+        g_levelInts[k.second] = level > 0.2f;
+    }
+}
+
 void chooseSpawn(const Bytes& levelDat) {
     int32_t sx = 0, sy = 32767, sz = 0;
     g_levelSpawnValid = g_levelSpawnHasY = false;
+    g_levelInts.clear();
     size_t o = 8;
     Tag root;
     if (levelDat.size() > 8 && readNbt(levelDat.data(), levelDat.size(), o, root)) {
+        captureLevelInts(root);
         const bool hx = spawnField(root, "SpawnX", sx), hy = spawnField(root, "SpawnY", sy), hz = spawnField(root, "SpawnZ", sz);
         if (hx && hz) {
             g_levelSpawn[0] = sx; g_levelSpawn[1] = hy ? sy : 0; g_levelSpawn[2] = sz;
@@ -764,6 +791,22 @@ void importedBlockAt(int32_t x, int32_t y, int32_t z, string& name, int32_t& has
     const State& s = fixedState(x, y, z);
     name = s.desc.name;
     hash = s.hash;
+}
+
+void importedRawBlockAt(int32_t x, int32_t y, int32_t z, string& name, int32_t& hash) {
+    const State& s = rawState(x, y, z);
+    name = s.desc.name;
+    hash = s.hash;
+}
+
+bool importedColumnCached(int32_t cx, int32_t cz) {
+    for (int sy = minSub(); sy <= maxSub(); sy++)
+        if (cache().count(make_tuple(cx, sy, cz))) return true;
+    return false;
+}
+
+void importedDropColumn(int32_t cx, int32_t cz) {
+    for (int sy = minSub(); sy <= maxSub(); sy++) cache().erase(make_tuple(cx, sy, cz));
 }
 
 bool importedExtraLayerAt(int32_t x, int32_t y, int32_t z, string& name, int32_t& hash) {
@@ -911,6 +954,13 @@ bool importedBlockEntity(int32_t x, int32_t y, int32_t z, Tag& out) {
 }
 
 void importedSpawn(int32_t& x, int32_t& y, int32_t& z) { x = g_spawn[0]; y = g_spawn[1]; z = g_spawn[2]; }
+
+bool importedLevelInt(const std::string& key, int64_t& out) {
+    const auto it = g_levelInts.find(key);
+    if (it == g_levelInts.end()) return false;
+    out = it->second;
+    return true;
+}
 
 bool importedLevelSpawn(int32_t& x, int32_t& y, int32_t& z, bool& hasY) {
     x = g_levelSpawn[0]; y = g_levelSpawn[1]; z = g_levelSpawn[2];

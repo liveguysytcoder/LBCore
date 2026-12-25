@@ -19,7 +19,7 @@ static void writeFile(const fs::path& p, const string& text) { ofstream f(p, ios
 
 static const protect::Action kAll[] = {
     protect::Action::BreakBlock, protect::Action::PlaceBlock, protect::Action::UseContainer,
-    protect::Action::ChangeDecoration, protect::Action::DamageDecoration};
+    protect::Action::ChangeDecoration, protect::Action::DamageDecoration, protect::Action::UseDoor};
 
 int main() {
     const fs::path dir = fs::temp_directory_path() / "lbcore_protection_test";
@@ -64,7 +64,8 @@ int main() {
     CHECK(protect::denyMessage(protect::Action::Count_) != nullptr);
 
     // ---- abilities sent to the client ----
-    const uint32_t taken = gm::kBuild | gm::kMine | gm::kAttackMobs;
+    // kDoors too: opening a door or flipping a switch changes the world, so visitors no longer get that ability.
+    const uint32_t taken = gm::kBuild | gm::kMine | gm::kDoors | gm::kAttackMobs;
     for (int32_t mode : {gm::Survival, gm::Creative, gm::Adventure, gm::Spectator}) {
         visitor.gameMode = op.gameMode = mode;
         const uint32_t vanilla = gm::enabledAbilities(mode, false);

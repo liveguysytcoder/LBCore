@@ -24,6 +24,6 @@ void blockBreakStopEffects(int32_t x, int32_t y, int32_t z);
 // The block was destroyed: burst of particles + break sound. `blockHash` is the block's network id BEFORE the edit.
 void blockBreakDestroyEffects(int32_t x, int32_t y, int32_t z, int32_t blockHash);
 
-// Rough vanilla break time in ticks for `blockName` with `heldItem` in hand (hardness table + tool tier). Used only
-// to pace the crack animation; the real break is still decided by the client's own prediction.
-int32_t estimateBreakTicks(const string& blockName, const string& heldItem);
+// Vanilla break time in ticks for `blockName` with `heldItem` in hand (Server/ToolRules.h). Used only to pace the
+// crack animation; the real break is still decided by the client's own prediction.
+int32_t estimateBreakTicks(const string& blockName, const string& heldItem, int efficiency = 0);

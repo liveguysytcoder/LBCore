@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <map>
 #include <tuple>
 #include <string>
@@ -43,3 +44,19 @@ int32_t trueBlockHashAt(int32_t x, int32_t y, int32_t z);
 
 // Persistence. Call once at startup after the world folder exists.
 void loadBlockEdits(const string& worldPath);
+
+// ---- block entities and block changes ----
+// Called by recordBlockEdit for every edit that changes the block's NAME, before the change is applied, with the
+// dimension current at that time. Furnaces and brewing stands use it to drop their contents when they are broken. Any number of
+// hooks can be added; each is called, so each must ignore blocks that are not its own.
+typedef std::function<void(int dimension, int32_t x, int32_t y, int32_t z, const std::string& oldName, const std::string& newName)> BlockChangeHook;
+void addBlockChangeHook(BlockChangeHook hook);
+
+// While one of these exists recordBlockEdit keeps the block's saved block entity and calls no hook: for
+// changing a block into another state of itself (a furnace lighting up).
+struct KeepBlockEntity {
+    KeepBlockEntity();
+    ~KeepBlockEntity();
+    KeepBlockEntity(const KeepBlockEntity&) = delete;
+    KeepBlockEntity& operator=(const KeepBlockEntity&) = delete;
+};

@@ -43,6 +43,9 @@ enum class Action {
     UseContainer,      // open / put into / take out of a chest, barrel, furnace, hopper, ...
     ChangeDecoration,  // right-click an item frame, flower pot, sign, armor stand, ...
     DamageDecoration,  // hit an armor stand, painting, ...
+    UseTool,           // till, strip or make a path with a tool
+    HurtMob,           // hit a server mob (visitors-can-hurt-mobs can override the lobby setting)
+    UseDoor,           // open a door, trapdoor or gate, flip a lever, press a button
     Count_             // keep last
 };
 

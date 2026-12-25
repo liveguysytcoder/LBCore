@@ -6,6 +6,7 @@
 #include "../Packets/GamePacketSender.h"
 #include "../Packets/PlayerInventory.h"
 #include "ItemEntities.h"
+#include "Openables.h"
 #include "../../LBNet/Server/Server.h"
 #include <chrono>
 #include <cmath>
@@ -107,7 +108,9 @@ void sendRemoveFallingBlock(const Falling& f) {
 }
 
 // ---- world --------------------------------------------------------------------------------------------------------
-bool passable(int32_t x, int32_t y, int32_t z) { return blockIsReplaceable(trueBlockAt(x, y, z)); }
+bool passable(int32_t x, int32_t y, int32_t z) {
+    return blockIsReplaceable(trueBlockAt(x, y, z)) || openables::isOpenTrapdoor(x, y, z);
+}
 
 // Turns the block at (x, y, z) into a falling entity.
 void startFall(int32_t x, int32_t y, int32_t z) {
@@ -142,7 +145,8 @@ void land(const Falling& f, int32_t landY) {
     // above the cell it started from.
     while (landY <= dimensionMaxY() && !passable(f.x, landY, f.z)) landY++;
     if (landY < dimensionMinY() || landY > dimensionMaxY()) return;
-    if (landY > f.startY) { dropAsItem(f, landY); return; }
+    // Coming to rest inside an open trapdoor would overwrite it: drop the item instead.
+    if (landY > f.startY || openables::isOpenTrapdoor(f.x, landY, f.z)) { dropAsItem(f, landY); return; }
     recordBlockEdit(f.x, landY, f.z, f.name, f.hash);
     broadcastUpdateBlock(f.x, landY, f.z, f.hash);
     std::cout << "[Gravity] " << f.name << " landed at (" << f.x << ", " << landY << ", " << f.z << ")\n";
@@ -205,25 +209,18 @@ void processDirtyCells() {
         if (budget-- <= 0) { g_dirty.insert(it, batch.end()); break; }
         DimensionScope scope(get<0>(*it));
         gravityCheckAround(get<1>(*it), get<2>(*it), get<3>(*it));
+        openables::dropUnsupported(get<1>(*it), get<2>(*it), get<3>(*it));
     }
 }
 
+// ONE game tick of every falling block (the tick system calls this 20 times a second).
 void tickFallingBlocks() {
     processDirtyCells();
-    if (g_falling.empty()) { g_lastTick = chrono::steady_clock::now(); return; }
-    const auto now = chrono::steady_clock::now();
-    const chrono::milliseconds step(50);
-    int steps = 0;
-    while (now - g_lastTick >= step && steps < 4) {       // at most 4 catch-up ticks after a stall
-        g_lastTick += step;
-        steps++;
-        for (size_t i = 0; i < g_falling.size();) {
-            DimensionScope scope(g_falling[i].dim);
-            if (stepFalling(g_falling[i])) { g_falling.erase(g_falling.begin() + i); g_revision++; }
-            else i++;
-        }
+    for (size_t i = 0; i < g_falling.size();) {
+        DimensionScope scope(g_falling[i].dim);
+        if (stepFalling(g_falling[i])) { g_falling.erase(g_falling.begin() + i); g_revision++; }
+        else i++;
     }
-    if (steps == 4) g_lastTick = now;                     // drop the backlog instead of racing to catch up
 }
 
 bool gravityHasRoom(int32_t x, int32_t y, int32_t z) {
@@ -267,7 +264,8 @@ static void settleDimension() {
         if (!isGravityBlock(name) || y - 1 < dimensionMinY() || !passable(x, y - 1, z)) continue;   // supported (or changed meanwhile)
         const int32_t hash = trueBlockHashAt(x, y, z);
         recordBlockEdit(x, y, z, "minecraft:air");
-        const int32_t landY = restingCell(x, z, y);
+        int32_t landY = restingCell(x, z, y);
+        while (landY < y && openables::isOpenTrapdoor(x, landY, z)) landY++;          // never overwrite the trapdoor
         if (landY <= dimensionMinY() && passable(x, landY, z)) { lost++; continue; }                 // nothing below at all: fell out of the world
         recordBlockEdit(x, landY, z, name, hash);
         moved++;

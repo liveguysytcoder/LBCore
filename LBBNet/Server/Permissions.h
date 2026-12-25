@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 #include "../../LBNet/Server/Clients.h"
 
 // ---------------------------------------------------------------------------
@@ -29,12 +30,18 @@ void load();
 // Level of this player according to the list (or the configured default).
 Level levelFor(const ClientState& s);
 
+// Level for a name / XUID without a ClientState (the player may be offline).
+Level levelForName(const std::string& name, const std::string& xuid);
+
 // Called at login: sets s.isOperator, binds a known XUID to a name-only entry.
 void applyOnLogin(ClientState& s);
 
 // Sets a level by name/XUID (the player may be offline). Saves the file.
 // Returns false if nothing changed (already at that level).
 bool setLevel(const std::string& name, const std::string& xuid, Level level);
+
+// Names (or XUIDs, where no name is known) of everybody on the operator list.
+std::vector<std::string> operatorNames();
 
 // "visitor" / "member" / "operator"
 const char* levelName(Level level);

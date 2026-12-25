@@ -1,6 +1,9 @@
+#include "../Server/FurnaceUI.h"
+#include "../Server/BrewingUI.h"
 #include "ContainerPacket.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
+#include "../Server/Crafting.h"
 #include <iostream>
 
 using namespace std;
@@ -35,6 +38,11 @@ void handleContainerClose(int sock, sockaddr_in clientAddr, ClientState& state,
     cout << "[Bedrock] ContainerClose: id=" << (int)containerId
          << " type=" << (int)containerType
          << " serverInitiated=" << (serverInitiated ? "true" : "false") << "\n";
+
+    // Whatever is in the crafting grid, an uncollected result or on the cursor goes back to the inventory.
+    crafting::returnItems(state, true);
+    if (containerId == furnace::kWindowId) furnace::onClientClosed(state);
+    if (containerId == brewing::kWindowId) brewing::onClientClosed(state);
 
     // A close the server started needs no answer. A close the player started
     // is acknowledged by echoing it back.

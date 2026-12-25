@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include "../../LBNet/Server/Clients.h"
 
 using namespace std;
 
@@ -14,8 +15,11 @@ struct BlockDrop {
 // ("minecraft:stone"), `blockHash` its exact block-state hash (finds the right item
 // for variants such as stair/slab direction or wood type).
 //
-// Simplifications vs. vanilla (documented, deliberate): the tool in hand is NOT
-// checked (stone gives cobblestone even by hand), there is no silk touch / fortune,
-// and chance drops (leaves -> saplings, gravel -> flint) are not rolled. Drops are
-// spawned as item entities (World/ItemEntities.h).
-void blockDrops(const string& blockName, int32_t blockHash, vector<BlockDrop>& out);
+// `tool` is the stack in the breaker's hand (an empty slot = bare hand): it decides whether the block gives
+// anything (pickaxe tiers, shovel for snow, shears / sword for cobweb, ...) and applies Fortune.
+// nullptr = no player broke it (washed away by a liquid): no tool rules.
+//
+// Not done: Silk Touch, saplings / apples from leaves, crop growth stages. Drops are spawned as item
+// entities (World/ItemEntities.h).
+void blockDrops(const string& blockName, int32_t blockHash, vector<BlockDrop>& out,
+                const ClientState::ItemStackSlot* tool = nullptr);

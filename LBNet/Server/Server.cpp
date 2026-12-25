@@ -1,3 +1,17 @@
+#include "../../LBBNet/World/Openables.h"
+#include "../../LBBNet/Server/Effects.h"
+#include "../../LBBNet/World/MobSave.h"
+#include "../../LBBNet/Server/Tick.h"
+#include "../../LBBNet/World/ExperienceOrbs.h"
+#include "../../LBBNet/World/Projectiles.h"
+#include "../../LBBNet/Server/RangedUse.h"
+#include "../../LBBNet/Server/Furnace.h"
+#include "../../LBBNet/Server/Brewing.h"
+#include "../../LBBNet/Server/Weather.h"
+#include "../../LBBNet/Server/MapNet.h"
+#include "../../LBBNet/Server/Crafting.h"
+#include "../../LBBNet/Server/AccessNet.h"
+#include "../../LBBNet/Server/Console.h"
 #include "../../LBBNet/Server/Survival.h"
 #include "../../LBBNet/World/EntitySave.h"
 #include <iostream>
@@ -14,6 +28,8 @@
 #include "../../LBBNet/World/Liquids.h"
 #include "../../LBBNet/World/ItemEntities.h"
 #include "../../LBBNet/World/MapEntities.h"
+#include "../../LBBNet/World/Mobs.h"
+#include "../../LBBNet/World/MobPhysics.h"
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -31,30 +47,28 @@ namespace {
 // ---- console: lines typed into the terminal become commands ----
 // stdin is read on its own thread (getline blocks), but the lines are only QUEUED here;
 // they are executed on the main loop thread like every other piece of game logic.
-mutex g_consoleMutex;
-deque<string> g_consoleLines;
-
 void consoleReader() {
     string line;
-    while (getline(cin, line)) {
-        lock_guard<mutex> lock(g_consoleMutex);
-        g_consoleLines.push_back(line);
+    bool truncated = false;
+    while (console::readLimitedLine(cin, line, truncated)) {
+        if (truncated) { cout << "[Console] line longer than " << console::kMaxLine << " characters ignored\n"; continue; }
+        if (console::sanitize(line)) console::push(line);
     }
     // stdin closed (e.g. started with nohup): the server just keeps running without a console.
 }
 
+// Runs the queued lines on the game loop thread, a few per round; a failing command never stops the server.
 void drainConsole() {
-    for (;;) {
-        string line;
-        {
-            lock_guard<mutex> lock(g_consoleMutex);
-            if (g_consoleLines.empty()) return;
-            line = g_consoleLines.front();
-            g_consoleLines.pop_front();
+    string line;
+    for (size_t n = 0; n < console::kMaxPerTick && console::pop(line); n++) {
+        cout << "[Console] > " << line << "\n";
+        try {
+            runConsoleCommand(line);
+        } catch (const std::exception& e) {
+            cout << "[Console] the command failed: " << e.what() << "\n";
+        } catch (...) {
+            cout << "[Console] the command failed\n";
         }
-        size_t a = line.find_first_not_of(" \t\r");
-        if (a == string::npos) continue;
-        runConsoleCommand(line.substr(a));
     }
 }
 
@@ -71,6 +85,37 @@ bool shutdownFinished() { return g_shutdownDone.load(); }
 #endif
 
 }  // namespace
+
+// One game tick, in vanilla's order: time -> scheduled block updates (liquids, falling blocks) -> entities -> block entities
+// -> players. Each system moves exactly one step; none has a clock of its own (Tick.h).
+static void runOneGameTick() {
+    if (ticking::advanceTime()) ticking::broadcastTime();     // game time, the day, and a time sync every 10 seconds
+    weather::tick();                 // rain, thunder, lightning
+    liquid::tick();                  // water and lava flow
+    openables::tick();               // pressed buttons release themselves
+    tickFallingBlocks();             // gravity blocks in the air
+    tickItemEntities();              // dropped items: physics, pickup, 5 minute despawn
+    orbs::tick();                    // experience orbs: fall, drift to the player, collected
+    projectiles::tick();
+    effects::tickWorld();            // lingering clouds, effects on mobs             // arrows, tridents and thrown items
+    mobs::tick();                    // server mobs: walking, falling, swimming
+    furnace::tick();                 // furnaces, blast furnaces and smokers
+    brewing::tick();                 // brewing stands
+    maps::tick();                    // map rendering (a few rows) and held maps
+    survival::tick();                // health, hunger, drowning, fire
+    ticking::saveIfChanged();
+}
+
+// Runs the ticks that are due (0..5 per call; see ticking::dueTicks) and measures how long each took.
+static void runDueGameTicks() {
+    const int due = ticking::dueTicks(ticking::monotonicNs());
+    for (int i = 0; i < due; i++) {
+        ticking::tickStarted(ticking::monotonicNs());
+        try { runOneGameTick(); }
+        catch (const std::exception& e) { cout << "[ERROR] A game tick failed (" << e.what() << ") -- carrying on\n"; }
+        ticking::tickFinished(ticking::monotonicNs());
+    }
+}
 
 void start() {
     const ServerConfig& config = getConfig();
@@ -106,12 +151,12 @@ void start() {
 
         // Housekeeping that must happen even when nobody is sending anything.
         drainConsole();
-        tickFallingBlocks();             // gravity blocks in the air (20 Hz, no-op when none are falling)
-        liquid::tick();                  // water and lava flow (20 Hz, only while something is flowing)
-        survival::tick();                // health, hunger, drowning, fire (20 Hz)
-        tickItemEntities();              // dropped items: physics, pickup, 5 minute despawn
+        runDueGameTicks();               // the game clock: 20 ticks per second (Tick.h), every system moves one step per tick
+        tickKicks();                     // close the connections of kicked players
         tickEntitySave();                // dropped items and falling blocks to disk
+        mobs::tickMobSave();             // mobs to disk
         tickMapEntities();               // armor stands and paintings of an imported map, per player and chunk
+        mobs::tickViewers();             // server mobs: shown and hidden per player, at most mob-updates-per-tick at a time
         auto now = chrono::steady_clock::now();
         if (now - lastAutosave >= chrono::seconds(getConfig().autosaveSeconds)) {
             saveAllPlayers();
@@ -119,7 +164,8 @@ void start() {
         }
 
         nethernet::NetEvent ev;
-        if (!nethernet::popNetEvent(ev, (fallingBlocksActive() || itemEntitiesMoving() || liquid::busy()) ? 10 : 100)) {   // poll faster while blocks fall, for smooth motion
+        // Wait for packets only until the next game tick is due, so ticks stay on time (at most 50 ms, never longer).
+        if (!nethernet::popNetEvent(ev, ticking::msUntilNextTick(ticking::monotonicNs()))) {
             nethernet::reapStalePeers();
             continue;
         }
@@ -144,7 +190,7 @@ void start() {
                 }
                 case nethernet::NetEvent::Close: {
                     cout << "[NetherNet] Connection closed: conn " << ev.connId << "\n";
-                    if (ClientState* leaving = findExistingClient(addr)) savePlayerData(*leaving);  // inventory, mode, position
+                    if (ClientState* leaving = findExistingClient(addr)) { rangedUse::cancelDraw(*leaving); crafting::returnItems(*leaving, false); savePlayerData(*leaving); }  // inventory, mode, position
                     removeClient(addr);  // fires the "player left" broadcast hook
                     nethernet::nethernetClose(ev.connId);
                     break;
@@ -158,8 +204,15 @@ void start() {
     }
 
     landAllFallingBlocksNow();           // blocks still in the air are placed on the ground, not lost
+    ticking::save();                     // game time and time of day
+    weather::save();
+    furnace::saveAll();                  // cooking progress and contents
+    brewing::saveAll();
+    maps::saveAll();
     saveEntities();
+    mobs::saveMobs();
     liquid::save();
+    openables::save();                   // buttons still pressed
     saveAllPlayers();
     disconnectAllClients(68 /* Shutdown */, "Server closed");
     nethernet::stopNetherNet();

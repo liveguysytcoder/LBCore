@@ -63,7 +63,7 @@ void sendSubChunkResponse(int sock, sockaddr_in clientAddr, ClientState& state,
                                        ? BlockOverride([](int32_t x, int32_t y, int32_t z, int32_t& h) { return liquid::layer1Override(x, y, z, h); })
                                        : BlockOverride());
             appendImportedBlockEntities(subPayload, baseX + off.dx, baseZ + off.dz,
-                                        [](int32_t x, int32_t y, int32_t z) { string n; return blockEditAt(x, y, z, n); }, absY);
+                                        [](int32_t x, int32_t y, int32_t z) { string n; return blockEditAt(x, y, z, n) || blockDataAt(currentDimension(), x, y, z); }, absY);
         }
         else if (absY == kTerrainSubChunkIndex) appendTerrainSubChunk(subPayload, static_cast<int8_t>(absY), baseX, baseZ);
         else                               appendEmptySubChunk(subPayload, static_cast<int8_t>(absY));

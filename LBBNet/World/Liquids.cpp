@@ -111,7 +111,7 @@ uint8_t classifyUncached(const string& full) {
         return kWashable;
     // Blocks that can hold water inside themselves. Deliberately a short, certain list.
     if (s.find("double_") != string::npos) return 0;
-    if (endsWith(s, "_slab") || endsWith(s, "_stairs") || endsWith(s, "_trapdoor") || endsWith(s, "_wall") ||
+    if (endsWith(s, "_slab") || endsWith(s, "_stairs") || endsWith(s, "_trapdoor") || s == "trapdoor" || endsWith(s, "_wall") ||
         endsWith(s, "_fence") || s == "nether_brick_fence" || endsWith(s, "glass_pane") || s == "iron_bars" ||
         endsWith(s, "_bars") || s == "chain" || endsWith(s, "_chain") || endsWith(s, "lantern") || s == "ladder" ||
         s.find("sign") != string::npos || s == "lightning_rod")
@@ -578,16 +578,7 @@ void tick() {
         }
     }
     if (now - g_lastSave >= chrono::seconds(10)) { g_lastSave = now; if (pendingUpdates() || here().savedNonEmpty) save(); }
-    if (!busy()) { g_last = now; return; }
-    const auto step = chrono::milliseconds(50);
-    int steps = 0;
-    while (now - g_last >= step && steps < 4) {
-        g_last += step;
-        steps++;
-        runTick();
-        if (!busy()) break;
-    }
-    if (steps == 4) g_last = now;
+    if (busy()) runTick();                                  // ONE game tick of liquid flow (the tick system calls this 20 times a second)
 }
 
 // ---------------------------------------------------------------- persistence

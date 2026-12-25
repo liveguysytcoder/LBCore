@@ -1,3 +1,4 @@
+#include "../Server/ToolRules.h"
 #include "ItemStackRequestPacket.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
@@ -7,6 +8,12 @@
 #include "GameMode.h"
 #include "Equipment.h"
 #include "../World/ItemEntities.h"
+#include "../Server/FurnaceUI.h"
+#include "../Server/BrewingUI.h"
+#include "../Server/Crafting.h"
+#include "../Server/MapNet.h"
+#include "../Server/Workstations.h"
+#include "PlayerInventory.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
@@ -19,7 +26,11 @@
 using namespace std;
 
 // -----------------------------------------------------------------------
-// Scope note: this covers exactly the action types that occur during
+// Crafting (CraftRecipe / CraftRecipeAuto) is handled by Server/Crafting.cpp: the server looks at the grid, finds the
+// recipe itself, takes the items and makes the result. Loom, grindstone, anvil, lab table and beacon actions are still
+// parsed and refused.
+//
+// Scope note (older, still true for everything but crafting): this covers exactly the action types that occur during
 // ordinary creative-mode inventory use -- moving items around the
 // inventory/hotbar, dropping/destroying them, and pulling a new one out of
 // the creative menu. It deliberately does NOT implement real crafting
@@ -78,7 +89,18 @@ struct SlotRef {
     uint8_t containerId = 0, slotNum = 0;
 };
 
+// Why the current request was refused, for the "[Brewing]" log line (only the first reason is kept).
+const char* g_brewRefusal = nullptr;
+bool g_brewingInvolved = false;          // the request named a brewing container
+void brewRefuse(const char* why) { if (!g_brewRefusal) g_brewRefusal = why; }
+
 SlotRef resolveSlot(ClientState& state, uint8_t containerId, uint8_t slotNum) {
+    if (brewing::isBrewingContainer(containerId)) {
+        g_brewingInvolved = true;
+        if (brewing::Slot* b = brewing::slotFor(state, containerId, slotNum)) return {b, containerId, slotNum};
+        brewRefuse(state.brewWin.open ? "a slot number that is not a bottle slot (1-3)" : "no brewing screen is open");
+        return {};
+    }
     switch (containerId) {
         case kContainerCombinedHotBarAndInventory:
         case kContainerHotBar:
@@ -93,6 +115,28 @@ SlotRef resolveSlot(ClientState& state, uint8_t containerId, uint8_t slotNum) {
         case kContainerArmor:
             if (slotNum < state.armorItems.size())
                 return {&state.armorItems[slotNum], containerId, slotNum};
+            break;
+        default: break;
+    }
+    // Stonecutter / smithing table slots: the client's container number for them differs between versions, so the slot
+    // number decides (never for the inventory containers).
+    if (state.craftStation) {
+        const int si = crafting::stationIndexFor(state, containerId, slotNum);
+        if (si >= 0) return {&state.stationSlot[si], containerId, slotNum};
+    }
+    switch (containerId) {
+        case crafting::kContainerCraftingInput: {
+            // The 2x2 grid is slots 28..31, the crafting table's 3x3 grid 32..40 (usable only while the table is open).
+            const int idx = crafting::gridIndexForSlot(state, slotNum);
+            if (idx >= 0) return {&state.craftGrid[idx], containerId, slotNum};
+            static bool warned = false;
+            if (!warned) { warned = true; cout << "[Crafting] client used crafting slot " << int(slotNum) << " which is not a grid slot right now\n"; }
+            break;
+        }
+        case furnace::kContainerIngredient:
+        case furnace::kContainerFuel:
+        case furnace::kContainerResult:
+            if (furnace::Slot* f = furnace::slotFor(state, containerId)) return {f, containerId, slotNum};
             break;
         case kContainerCreatedOutput:
             // Deliberate simplification: real Dragonfly routes this (and
@@ -125,8 +169,21 @@ RawSlotInfo readSlotInfo(const vector<uint8_t>& data, size_t& offset) {
     return info;
 }
 
+// May `item` (a whole stack of `count`) be put into this brewing slot?
+bool brewAllows(const SlotRef& d, const ClientState::ItemStackSlot& item, int count) {
+    const int idx = brewing::indexFor(d.containerId, d.slotNum);
+    if (!brewing::mayPlace(idx, item)) { brewRefuse("this item does not go into that slot"); return false; }
+    if (count > brewing::maxCount(idx)) { brewRefuse("a bottle slot holds one item"); return false; }
+    return true;
+}
+
 int32_t issueStackId(ClientState& state, bool nowEmpty) {
     return nowEmpty ? 0 : state.nextStackNetworkId++;
+}
+
+// Curse of Binding (27): worn armor cannot be taken off outside creative.
+bool bound(const ClientState& s, const ClientState::ItemStackSlot& it) {
+    return s.gameMode != 1 && it.count && toolrules::enchantLevel(it, 27) > 0;
 }
 
 void transfer(ClientState& state, const RawSlotInfo& src, const RawSlotInfo& dst,
@@ -137,7 +194,13 @@ void transfer(ClientState& state, const RawSlotInfo& src, const RawSlotInfo& dst
     if (count > s.slot->count) count = s.slot->count;
 
     if (d.containerId == kContainerArmor && armorSlotForItem(s.slot->name) != d.slotNum) { failed = true; return; } // wrong armor slot
-    const uint16_t maxStack = d.containerId == kContainerArmor ? (uint16_t)1 : maxStackSize(s.slot->name);
+    if (s.containerId == kContainerArmor && bound(state, *s.slot)) { failed = true; return; }
+    if (furnace::isFurnaceContainer(d.containerId) && !furnace::placeAllowed(d.containerId, *s.slot)) { failed = true; return; }   // output: take only, fuel: fuel only
+    if (brewing::isBrewingContainer(d.containerId) && !brewAllows(d, *s.slot, 1)) { failed = true; return; }
+    const uint16_t maxStack = d.containerId == kContainerArmor ||
+                              (brewing::isBrewingContainer(d.containerId) && brewing::maxCount(brewing::indexFor(d.containerId, d.slotNum)) == 1)
+                              ? (uint16_t)1 : maxStackSize(s.slot->name);
+    if (brewing::isBrewingContainer(d.containerId) && count > maxStack) count = (uint8_t)maxStack;   // an empty bottle slot takes one
     if (d.slot->count != 0) {
         if (!sameItem(*d.slot, *s.slot)) { failed = true; return; }   // occupied by something else
         if (d.slot->count >= maxStack)   { failed = true; return; }   // already full
@@ -166,6 +229,11 @@ void swapSlots(ClientState& state, const RawSlotInfo& a, const RawSlotInfo& b, s
     if (!sa.slot || !sb.slot) { failed = true; return; }
     if (sb.containerId == kContainerArmor && sa.slot->count && armorSlotForItem(sa.slot->name) != sb.slotNum) { failed = true; return; }
     if (sa.containerId == kContainerArmor && sb.slot->count && armorSlotForItem(sb.slot->name) != sa.slotNum) { failed = true; return; }
+    if (furnace::isFurnaceContainer(sa.containerId) && sb.slot->count && !furnace::placeAllowed(sa.containerId, *sb.slot)) { failed = true; return; }
+    if (furnace::isFurnaceContainer(sb.containerId) && sa.slot->count && !furnace::placeAllowed(sb.containerId, *sa.slot)) { failed = true; return; }
+    if (brewing::isBrewingContainer(sa.containerId) && sb.slot->count && !brewAllows(sa, *sb.slot, sb.slot->count)) { failed = true; return; }
+    if (brewing::isBrewingContainer(sb.containerId) && sa.slot->count && !brewAllows(sb, *sa.slot, sa.slot->count)) { failed = true; return; }
+    if ((sa.containerId == kContainerArmor && bound(state, *sa.slot)) || (sb.containerId == kContainerArmor && bound(state, *sb.slot))) { failed = true; return; }
     std::swap(sa.slot->name, sb.slot->name);
     std::swap(sa.slot->count, sb.slot->count);
     std::swap(sa.slot->aux, sb.slot->aux);
@@ -192,6 +260,7 @@ void handleCraftCreative(ClientState& state, uint32_t creativeItemNetworkId, set
     // Creative Net Id -> the same table CreativeContent was built from (see CreativeItems.cpp).
     const CreativeItemDef* item = creativeItemByNetId(creativeItemNetworkId);
     if (!item) { failed = true; return; } // not a valid id -- reject instead of guessing
+    if (state.craftOutputPending && state.pendingCreatedOutput.count > 0) { failed = true; return; } // an uncollected crafting result is there
     ClientState::ItemStackSlot& out = state.pendingCreatedOutput;
     out.name = item->name;
     out.aux = item->aux;
@@ -249,6 +318,32 @@ void sendItemStackResponse(int sock, sockaddr_in clientAddr, ClientState& state,
     queueGamePacket(state, packet);
     flushGamePackets(sock, clientAddr, state);
 }
+// Everything an item request can change while a brewing screen is involved, so a refused one changes nothing.
+struct Snapshot {
+    decltype(ClientState::mainInventory) main;
+    decltype(ClientState::armorItems) armor;
+    ClientState::ItemStackSlot cursor, offhand, created, grid[13], station[3], stand[brewing::kSlots];
+    bool outputPending = false, hasStand = false;
+
+    explicit Snapshot(ClientState& s)
+        : main(s.mainInventory), armor(s.armorItems), cursor(s.cursorItem), offhand(s.offhandItem), created(s.pendingCreatedOutput),
+          outputPending(s.craftOutputPending) {
+        for (int i = 0; i < 13; i++) grid[i] = s.craftGrid[i];
+        for (int i = 0; i < 3; i++) station[i] = s.stationSlot[i];
+        if (const brewing::State* b = brewing::openState(s)) {
+            hasStand = true;
+            for (int i = 0; i < brewing::kSlots; i++) stand[i] = b->slot[i];
+        }
+    }
+    void restore(ClientState& s) const {
+        s.mainInventory = main; s.armorItems = armor; s.cursorItem = cursor; s.offhandItem = offhand;
+        s.pendingCreatedOutput = created; s.craftOutputPending = outputPending;
+        for (int i = 0; i < 13; i++) s.craftGrid[i] = grid[i];
+        for (int i = 0; i < 3; i++) s.stationSlot[i] = station[i];
+        if (brewing::State* b = hasStand ? brewing::openState(s) : nullptr)
+            for (int i = 0; i < brewing::kSlots; i++) b->slot[i] = stand[i];
+    }
+};
 } // namespace
 
 namespace {
@@ -284,6 +379,55 @@ bool touchesEquipment(const ClientState& st, const set<SlotKey>& touched) {
 }
 } // namespace
 
+namespace {
+// Skips the fields of one action (type byte already read). Throws std::out_of_range for a type this server does not know.
+void skipActionFields(uint8_t type, const vector<uint8_t>& data, size_t& offset) {
+    switch (type) {
+        case 0: case 1: readUByte(data, offset); readSlotInfo(data, offset); readSlotInfo(data, offset); break;
+        case 2: readSlotInfo(data, offset); readSlotInfo(data, offset); break;
+        case 3: readUByte(data, offset); readSlotInfo(data, offset); readBool(data, offset); break;
+        case 4: case 5: readUByte(data, offset); readSlotInfo(data, offset); break;
+        case 6: readUByte(data, offset); break;
+        case 9: case 19: break;
+        case 10: readZigZag32(data, offset); readZigZag32(data, offset); break;
+        case 11: readZigZag32(data, offset); readZigZag32(data, offset); readZigZag32(data, offset); break;
+        case 12: case 14: readVarInt(data, offset); readUByte(data, offset); break;
+        case 13: {
+            readVarInt(data, offset);
+            const size_t afterId = offset;
+            auto skip = [&](bool two) {
+                offset = afterId + (two ? 2 : 1);
+                uint32_t n = readVarInt(data, offset);
+                if (n > 64) throw std::out_of_range("implausible ingredient count");
+                for (uint32_t i = 0; i < n; i++) { skipItemDescriptor(data, offset); readUShort(data, offset); }
+            };
+            try { skip(false); } catch (const std::exception&) { skip(true); }
+            break;
+        }
+        case 15: readVarInt(data, offset); readInt(data, offset); break;
+        case 16: readVarInt(data, offset); readZigZag32(data, offset); break;
+        case 17: case 18: readString(data, offset); readUByte(data, offset); break;
+        case 20: { uint32_t n = readVarInt(data, offset); if (n > 64) throw std::out_of_range("implausible result count"); for (uint32_t i = 0; i < n; i++) skipResultItem(data, offset); readUByte(data, offset); break; }
+        default: throw std::out_of_range("unknown action type");
+    }
+}
+
+// The request's text list (what the player typed in the anvil's name field) comes AFTER the actions, but the anvil action needs it,
+// so it is read first by walking over the actions. Empty if the walk fails; the real parse below then reports the problem.
+vector<string> scanFilterStrings(const vector<uint8_t>& data, size_t offset) {
+    vector<string> out;
+    try {
+        uint32_t actions = readVarInt(data, offset);
+        if (actions > 64) return out;
+        for (uint32_t a = 0; a < actions; a++) { readVarInt(data, offset); const uint8_t t = readUByte(data, offset); skipActionFields(t, data, offset); }
+        uint32_t n = readVarInt(data, offset);
+        if (n > 64) return out;
+        for (uint32_t i = 0; i < n; i++) out.push_back(readString(data, offset));
+    } catch (const std::exception&) { out.clear(); }
+    return out;
+}
+}  // namespace
+
 // Reads ONE ItemStackRequest (Client Request Id varint32, Actions array, strings-to-filter array, filter origin
 // int32) and answers it. Throws std::out_of_range on a malformed packet.
 bool processItemStackRequest(int sock, sockaddr_in clientAddr, ClientState& state,
@@ -291,12 +435,61 @@ bool processItemStackRequest(int sock, sockaddr_in clientAddr, ClientState& stat
     int32_t requestId = readZigZag32(data, offset);
     set<SlotKey> touched;
     bool stopEarly = false, failed = false;
+    set<int> craftedSlots;            // grid slots the server already emptied for a craft in this request
+    bool inventoryChanged = false;
+    furnace::beforeRequest(state);
+    if (state.craftTableOpen || state.craftStation) crafting::tableStillUsable(state);   // closes the table / stonecutter / smithing table when it was broken / the player left
+    if (state.furnaceWin.open) furnace::stillUsable(state);        // same for a furnace screen
+    if (state.brewWin.open) brewing::stillUsable(state);
+    g_brewRefusal = nullptr;
+    g_brewingInvolved = false;
+    const Snapshot before(state);
+    vector<ClientState::ItemStackSlot> thrownItems;            // thrown only once the whole request is known to stand
+    auto noteCraft = [&](const crafting::CraftResult& cr) {
+        if (!cr.ok) { failed = true; return; }
+        for (int g : cr.touchedGrid) {
+            craftedSlots.insert(crafting::slotForGridIndex(g));
+            touched.insert({crafting::kContainerCraftingInput, uint8_t(crafting::slotForGridIndex(g))});
+        }
+        for (const auto& st : cr.touchedStation) {
+            craftedSlots.insert(st.second);
+            touched.insert({uint8_t(st.first), uint8_t(st.second)});
+        }
+        touched.insert({kContainerCreatedOutput, 50});
+        if (cr.touchedInventory) inventoryChanged = true;
+    };
+
+    vector<maps::MapSpec> newMaps;                             // cartography: applied only if the request stands
+    vector<int64_t> lockMaps;
+    const bool atCartography = state.craftStation == crafting::kStationCartography;
+    bool cartographyLogged = false;
+    auto logCartography = [&](const char* action, uint32_t recipe) {
+        if (cartographyLogged) return;
+        cartographyLogged = true;
+        cout << "[Cartography] request: action=" << action << ", recipe=" << recipe << "\n";
+    };
+
+    // Anvil, grindstone, loom, enchanting table (Workstations.cpp): the server did the work itself.
+    auto noteWork = [&](const workstation::Outcome& w) {
+        if (!w.ok) { failed = true; return; }
+        for (int slot : w.consumedSlots) craftedSlots.insert(slot);
+        for (const auto& t : w.touched) touched.insert({uint8_t(t.first), uint8_t(t.second)});
+        if (w.producedOutput) touched.insert({kContainerCreatedOutput, 50});
+        if (w.inventoryChanged) inventoryChanged = true;
+        newMaps.insert(newMaps.end(), w.newMaps.begin(), w.newMaps.end());
+        lockMaps.insert(lockMaps.end(), w.lockMaps.begin(), w.lockMaps.end());
+    };
+    const vector<string> filterStrings = state.craftStation ? scanFilterStrings(data, offset) : vector<string>();
 
     uint32_t actionCount = readVarInt(data, offset);
     if (actionCount > 64) throw std::out_of_range("implausible action count");
+    try {
     for (uint32_t a = 0; a < actionCount && !stopEarly; a++) {
         readVarInt(data, offset);                       // oneOf variant index (redundant, see actFromType)
         const uint8_t id = readUByte(data, offset);     // ItemStackRequestActionType
+        // A request is all or nothing: once one action failed, the actions after it are read (to stay in step with the packet) but
+        // not applied. Otherwise the client's "Consume" that follows a refused craft would still take the ingredients.
+        if (failed && actFromType(id) != Act::Unknown) { skipActionFields(id, data, offset); continue; }
         switch (actFromType(id)) {
             case Act::Take:
             case Act::Place: {
@@ -323,13 +516,19 @@ bool processItemStackRequest(int sock, sockaddr_in clientAddr, ClientState& stat
                 bool dropFailed = false;
                 removeFromSlot(state, src, count, touched, dropFailed);
                 if (dropFailed) failed = true;
-                else throwDroppedItem(state, thrown);
+                else thrownItems.push_back(thrown);
                 break;
             }
             case Act::Destroy:
             case Act::Consume: {
                 uint8_t count = readUByte(data, offset);
                 RawSlotInfo src = readSlotInfo(data, offset);
+                // The server already took the ingredients when it handled CraftRecipe; the client's Consume for the
+                // same grid slot must not take them a second time.
+                if ((src.containerId == crafting::kContainerCraftingInput || (state.craftStation && !crafting::containerIsInventory(src.containerId))) && craftedSlots.erase(src.slot)) {
+                    touched.insert({src.containerId, src.slot});
+                    break;
+                }
                 removeFromSlot(state, src, count, touched, failed);
                 break;
             }
@@ -353,20 +552,66 @@ bool processItemStackRequest(int sock, sockaddr_in clientAddr, ClientState& stat
                 break;
             }
             // Real crafting is not implemented: parse the fields so the rest of the packet stays aligned, then reject.
-            case Act::CraftRecipe:
-                readVarInt(data, offset); readUByte(data, offset); failed = true; break;
-            case Act::CraftRecipeAuto: {
-                readVarInt(data, offset); readUByte(data, offset);
-                uint32_t n = readVarInt(data, offset);
-                if (n > 64) throw std::out_of_range("implausible ingredient count");
-                for (uint32_t i = 0; i < n; i++) { skipItemDescriptor(data, offset); readUShort(data, offset); }
-                failed = true; break;
+            case Act::CraftRecipe: {
+                const uint32_t recipeId = readVarInt(data, offset);
+                const int times = readUByte(data, offset);
+                if (atCartography) {
+                    logCartography("CraftRecipe(12)", recipeId);
+                    if (times == 1) noteWork(workstation::cartographyCraft(state));
+                    else { cout << "[Cartography] refused: craft count " << times << "\n"; failed = true; }
+                }
+                else if (state.craftStation == crafting::kStationEnchant) noteWork(workstation::enchantPick(state, recipeId));
+                else noteCraft(state.craftStation ? crafting::craftAtStation(state, recipeId, times) : crafting::craftFromGrid(state, recipeId, times));
+                break;
             }
-            case Act::CraftRecipeOptional:
-                readVarInt(data, offset); readInt(data, offset); failed = true; break;
-            case Act::CraftRepair:
-                readInt(data, offset); readUByte(data, offset); readZigZag32(data, offset); failed = true; break;
-            case Act::CraftLoom:
+            case Act::CraftRecipeAuto: {
+                const uint32_t recipeId = readVarInt(data, offset);
+                const size_t afterId = offset;
+                int times = readUByte(data, offset);
+                auto skipIngredients = [&](size_t from, bool twoCounts) {
+                    offset = from + (twoCounts ? 2 : 1);
+                    uint32_t n = readVarInt(data, offset);
+                    if (n > 64) throw std::out_of_range("implausible ingredient count");
+                    for (uint32_t i = 0; i < n; i++) { skipItemDescriptor(data, offset); readUShort(data, offset); }
+                };
+                try { skipIngredients(afterId, false); }
+                catch (const std::exception&) {
+                    // Some protocol versions send two counts (requested crafts, times crafted) before the ingredients.
+                    skipIngredients(afterId, true);
+                    cout << "[Crafting] auto-craft request used the two-count layout\n";
+                }
+                if (times < 1) times = 1;
+                if (atCartography) {
+                    logCartography("CraftRecipeAuto(13)", recipeId);
+                    if (times == 1) noteWork(workstation::cartographyCraft(state));
+                    else { cout << "[Cartography] refused: craft count " << times << "\n"; failed = true; }
+                    break;
+                }
+                noteCraft(crafting::craftAuto(state, recipeId, times));
+                break;
+            }
+            case Act::CraftRecipeOptional: {          // anvil: repair / combine / rename. The new name is in the request's text list.
+                const uint32_t recipeId = readVarInt(data, offset);
+                const int32_t nameIndex = readInt(data, offset);
+                if (atCartography) {
+                    logCartography("CraftRecipeOptional(15)", recipeId);
+                    noteWork(workstation::cartographyCraft(state));
+                    break;
+                }
+                const string typed = nameIndex >= 0 && size_t(nameIndex) < filterStrings.size() ? filterStrings[size_t(nameIndex)] : string();
+                noteWork(workstation::anvilCraft(state, typed));
+                break;
+            }
+            case Act::CraftRepair:                    // grindstone (recipe network id, repair cost): the server works both out itself
+                readVarInt(data, offset); readZigZag32(data, offset);
+                noteWork(workstation::grindstoneCraft(state));
+                break;
+            case Act::CraftLoom: {
+                const string pattern = readString(data, offset);
+                const int times = readUByte(data, offset);
+                noteWork(workstation::loomCraft(state, pattern, times));
+                break;
+            }
             case Act::CraftDiscPress:
                 readString(data, offset); readUByte(data, offset); failed = true; break;
             case Act::CraftResults: {
@@ -385,7 +630,43 @@ bool processItemStackRequest(int sock, sockaddr_in clientAddr, ClientState& stat
         }
     }
 
+    } catch (const std::exception&) {       // a malformed request: undo a brewing one, otherwise finish the drops already made
+        if (g_brewingInvolved || before.hasStand || atCartography) before.restore(state);
+        else for (const auto& t : thrownItems) throwDroppedItem(state, t);
+        throw;
+    }
+
+    const bool rolledBack = failed && (g_brewingInvolved || before.hasStand || atCartography);
+    if (rolledBack) {
+        before.restore(state);
+        if (g_brewingInvolved)
+            cout << "[Brewing] request " << requestId << " from " << state.displayName << " refused: "
+                 << (g_brewRefusal ? g_brewRefusal : "an action could not be applied (empty or full slot, or a different item)") << "\n";
+    } else {
+        for (const auto& t : thrownItems) throwDroppedItem(state, t);
+    }
+    if (!failed) {
+        for (const maps::MapSpec& m : newMaps) maps::add(m);
+        for (int64_t id : lockMaps) maps::lock(id);
+    }
     sendItemStackResponse(sock, clientAddr, state, requestId, touched, failed);
+    if (!failed && atCartography) {              // the client needs the picture of every map it now sees
+        set<int64_t> ids;
+        for (const SlotKey& k : touched) {
+            const SlotRef ref = resolveSlot(state, k.containerId, k.slot);
+            if (ref.slot && maps::idOf(*ref.slot)) ids.insert(maps::idOf(*ref.slot));
+        }
+        for (int64_t id : lockMaps) ids.insert(id);
+        for (int64_t id : ids) maps::sendMap(state, id);
+    }
+    if (!failed && state.craftStation) workstation::afterRequest(sock, clientAddr, state);       // enchanting table: new options for a new item
+    bool touchedFurnace = false;
+    for (const SlotKey& k : touched) if (furnace::isFurnaceContainer(k.containerId)) touchedFurnace = true;
+    if (touchedFurnace && !failed) furnace::afterPlayerChange(state);
+    bool touchedBrewing = false;
+    for (const SlotKey& k : touched) if (brewing::isBrewingContainer(k.containerId)) touchedBrewing = true;
+    if (touchedBrewing && !failed) brewing::afterPlayerChange(state);
+    if (inventoryChanged && !failed) resyncInventory(state);
     if (!failed && touchesEquipment(state, touched)) broadcastEquipment(state);
     if (stopEarly) return false;
 

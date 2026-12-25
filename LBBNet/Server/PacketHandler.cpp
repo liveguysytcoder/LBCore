@@ -1,3 +1,5 @@
+#include "../Packets/CraftingDataPacket.h"
+#include "MapNet.h"
 #include "../Packets/ItemUse.h"
 #include "../Packets/BlockSounds.h"
 #include "PacketHandler.h"
@@ -266,6 +268,10 @@ void handleGamePacket(int sock, sockaddr_in clientAddr, ClientState& state, cons
             handleContainerClose(sock, clientAddr, state, data, offset);
             break;
 
+        case 0x44: // MapInfoRequest (68) -- the client wants the picture of a map
+            maps::handleMapInfoRequest(sock, clientAddr, state, data, offset);
+            break;
+
         case 0x09: // Text -- inbound chat: validated, rate-limited, broadcast
             handleText(sock, clientAddr, state, data, offset);
             break;
@@ -300,6 +306,7 @@ void handleGamePacket(int sock, sockaddr_in clientAddr, ClientState& state, cons
                  << " (0x" << hex << vPacketId << dec << ")\n"
                  << "[Bedrock] violation context: " << vContext << "\n";
             if (vPacketId == 123) handlePlaceSoundViolation();
+            if (vPacketId == 52) handleCraftingDataViolation();   // our recipe layout was wrong: stop sending recipes
             if (vPacketId == 86) handleNamedSoundViolation();      // our PlaySound layout was wrong: stop sending it   // our LevelSoundEvent layout was wrong: stop sending it
             break;
         }
@@ -360,6 +367,7 @@ void handleBedrockPacket(int sock, sockaddr_in clientAddr, ClientState& state, c
     //
     // Compression: before NetworkSettings has been sent the batch is plain;
     // afterwards it is prefixed with a 1-byte algorithm id (handled below).
+    if (state.kicked) return;                // refused or kicked: nothing more is accepted from it
     if (data.empty()) {
         cout << "[Bedrock] Empty message\n";
         return;

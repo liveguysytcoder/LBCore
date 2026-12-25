@@ -1,3 +1,4 @@
+#include "../Server/ToolRules.h"
 #include "Equipment.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
@@ -65,6 +66,7 @@ bool equipArmorFromHotbar(int sock, sockaddr_in clientAddr, ClientState& state, 
     if (a < 0) return false;
     ClientState::ItemStackSlot& worn = state.armorItems[a];
 
+    if (state.gameMode != 1 && worn.count && toolrules::enchantLevel(worn, 27) > 0) return true;   // Curse of Binding
     std::swap(hand, worn);
     hand.stackNetworkId = hand.count ? state.nextStackNetworkId++ : 0;
     worn.stackNetworkId = worn.count ? state.nextStackNetworkId++ : 0;

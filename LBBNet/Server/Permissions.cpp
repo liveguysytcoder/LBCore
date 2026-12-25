@@ -148,6 +148,12 @@ Level levelFor(const ClientState& s) {
     return defaultLevel();
 }
 
+Level levelForName(const string& name, const string& xuid) {
+    if (const Entry* e = findByXuid(xuid)) return e->level;
+    if (const Entry* e = findByName(name)) return e->level;
+    return defaultLevel();
+}
+
 void applyOnLogin(ClientState& s) {
     Entry* e = findByXuid(s.xuid);
     if (!e) e = findByName(s.displayName);
@@ -178,6 +184,12 @@ bool setLevel(const string& name, const string& xuid, Level level) {
     }
     save();
     return true;
+}
+
+std::vector<std::string> operatorNames() {
+    std::vector<std::string> out;
+    for (const auto& e : g_entries) if (e.level == Operator) out.push_back(e.name.empty() ? e.xuid : e.name);
+    return out;
 }
 
 }  // namespace perm

@@ -30,6 +30,9 @@ bool applyPendingReset(const std::string& stateDir, const std::string& source);
 void loadBlockData(const std::string& stateDir);       // also remembers stateDir for saving
 void setBlockData(int dimension, const Tag& entity);   // needs int tags x, y, z
 void removeBlockData(int dimension, int32_t x, int32_t y, int32_t z);
+// Many entities change often (furnaces): set them without writing the file each time, then flush once.
+void setBlockDataDeferred(int dimension, const Tag& entity);
+void flushBlockData();
 const Tag* blockDataAt(int dimension, int32_t x, int32_t y, int32_t z);
 // Appends the network NBT of every saved block entity in a chunk. onlySubChunk 1000: all heights.
 void appendBlockData(std::vector<uint8_t>& out, int dimension, int32_t chunkX, int32_t chunkZ, int onlySubChunk = 1000);

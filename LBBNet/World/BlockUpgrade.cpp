@@ -3,6 +3,7 @@
 #include "../Packets/BlockHash.h"
 #include <algorithm>
 #include <cstdlib>
+#include <unordered_map>
 #include <vector>
 
 using namespace std;
@@ -301,4 +302,34 @@ int32_t blockDescHash(const BlockDesc& b) {
         else if (v.type == 8) st.push_back({k, BlockStateValue::ofString(v.s)});
     }
     return computeBlockHash(b.name, st);
+}
+
+bool decodeBlockHash(const string& name, int32_t hash, BlockDesc& out) {
+    static unordered_map<string, unordered_map<int32_t, BlockDesc>> cache;
+    auto found = cache.find(name);
+    if (found == cache.end()) {
+        const auto layout = palette().find(name);
+        if (layout == palette().end()) return false;
+        size_t combinations = 1;
+        for (const auto& kv : layout->second) {
+            combinations *= kv.second.size();
+            if (combinations > 4096) return false;
+        }
+        unordered_map<int32_t, BlockDesc> table;
+        for (size_t n = 0; n < combinations; n++) {
+            BlockDesc b;
+            b.name = name;
+            size_t rest = n;
+            for (const auto& [key, allowed] : layout->second) {
+                b.states[key] = allowed[rest % allowed.size()];
+                rest /= allowed.size();
+            }
+            table.emplace(blockDescHash(b), std::move(b));
+        }
+        found = cache.emplace(name, std::move(table)).first;
+    }
+    const auto state = found->second.find(hash);
+    if (state == found->second.end()) return false;
+    out = state->second;
+    return true;
 }

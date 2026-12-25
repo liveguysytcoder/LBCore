@@ -24,6 +24,9 @@ struct ChestItem {
     int32_t blockRuntimeId = 0;   // 0 for non-block items
     std::string nbt;              // classic little-endian NBT, empty = none
 };
+// Items of any container entity in map format (Slot / Name / Count / Damage / Block, or an old numeric id).
+// Slots outside 0..maxSlots-1 are ignored. Items that cannot be identified are logged and left out.
+std::vector<ChestItem> itemsFrom(const Tag& entity, int maxSlots);
 // Contents of a chest entity (slots 0-26). Items that cannot be identified are logged and left out.
 std::vector<ChestItem> chestItemsFrom(const Tag& entity);
 

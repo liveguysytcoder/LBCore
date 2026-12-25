@@ -1,4 +1,6 @@
+#include "../World/MobPhysics.h"
 #include "../Server/Survival.h"
+#include "../Server/RangedUse.h"
 #include "InventoryTransactionPacket.h"
 #include "DataTypeHelper.h"
 #include "ItemUse.h"
@@ -104,8 +106,10 @@ void handleEntityTransaction(ClientState& s, const EntityTx& t) {
     forEachClient([&](ClientState& c) { if (c.entityId != 0 && uint64_t(c.entityId) == t.entityId) isPlayer = true; });
     if (isPlayer) return;
     const bool attack = t.action == 1;
-    const protect::Action a = attack ? protect::Action::DamageDecoration : protect::Action::ChangeDecoration;
+    const protect::Action a = !attack ? protect::Action::ChangeDecoration :
+                              mobs::find(int64_t(t.entityId)) ? protect::Action::HurtMob : protect::Action::DamageDecoration;
     if (!protect::guard(s, a, "entity " + std::to_string(t.entityId))) return;
+    if (attack && mobs::playerAttack(s, t.entityId)) return;
     std::cout << "[Entity] " << s.displayName << (attack ? " hit" : " clicked") << " entity " << t.entityId
               << " (nothing to do: the server has no entity interaction yet)\n";
 }
@@ -177,6 +181,7 @@ void handleInventoryTransaction(int sock, sockaddr_in clientAddr, ClientState& s
         ReleaseTx rt;
         if (parseReleaseTx(data, start, style == 0, rt)) {
             if (rt.action == 1 && !state.vit.dead) survival::handleConsume(state);
+            else if (rt.action == 0 && !state.vit.dead) rangedUse::onRelease(state);
             return;
         }
     }

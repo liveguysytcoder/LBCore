@@ -1,4 +1,5 @@
 #include "Logger.h"
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -9,78 +10,83 @@
 
 namespace {
 
+std::atomic<bool> g_debugLogs{true};
+
 // Duplicates every character written to std::cout into a second buffer
 // (the log file) while still passing it through to the real console. This
 // way none of the existing cout<< logging scattered across the project has
 // to change — it all gets captured for free once this is installed.
+//
+// Text is handled one LINE at a time: the file always gets the whole line, the console only gets it when
+// debug logs are on or the line is one of the few shown in quiet mode (isQuietConsoleLine). Handing the
+// console whole lines also keeps a multi-byte UTF-8 character (an accented gamertag, an emoji) from being
+// split across separate console writes, which came out as "?" or boxes on the Windows console.
 class TeeStreambuf : public std::streambuf {
 public:
     TeeStreambuf(std::streambuf* consoleBuf, std::streambuf* fileBuf)
         : consoleBuf(consoleBuf), fileBuf(fileBuf) {}
 
+    // Writes out what is still waiting (a last line without '\n'). Used at shutdown.
+    void flushAll() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (pending.size() > emitted) {
+            const std::string rest = pending.substr(emitted);
+            write(rest, true, true);
+        }
+        pending.clear();
+        emitted = 0;
+        consoleBuf->pubsync();
+        fileBuf->pubsync();
+    }
+
 protected:
-#ifdef _WIN32
-    // Windows: hand the console whole lines instead of single bytes. A UTF-8 character (a
-    // gamertag with an accent, an emoji) is several bytes; written one byte at a time to the
-    // console it can be split across separate console writes and come out as "?" / boxes.
     int overflow(int c) override {
         if (c == EOF) return !EOF;
-        std::lock_guard<std::mutex> lock(pendingMutex);   // several threads print (signaling, WebRTC)
-        pending.push_back(static_cast<char>(c));
-        int fileResult = fileBuf->sputc(static_cast<char>(c));
-        int consoleResult = 0;
-        if (c == '\n') {
-            consoleResult = flushPending();
-            fileBuf->pubsync();
-        }
-        return (consoleResult == EOF || fileResult == EOF) ? EOF : c;
+        std::lock_guard<std::mutex> lock(mutex);   // several threads print (signaling, WebRTC)
+        addChar(static_cast<char>(c));
+        return c;
+    }
+
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (std::streamsize i = 0; i < n; i++) addChar(s[i]);
+        return n;
     }
 
     int sync() override {
-        std::lock_guard<std::mutex> lock(pendingMutex);
-        int consoleResult = flushPending();
-        if (consoleResult == 0) consoleResult = consoleBuf->pubsync();
-        int fileResult = fileBuf->pubsync();
-        return (consoleResult == 0 && fileResult == 0) ? 0 : -1;
-    }
-#else
-    int overflow(int c) override {
-        if (c == EOF) return !EOF;
-        int consoleResult = consoleBuf->sputc(static_cast<char>(c));
-        int fileResult = fileBuf->sputc(static_cast<char>(c));
-
-        // Push completed lines to disk immediately. Without this, the
-        // file's own internal buffer only flushes once it fills up or the
-        // process exits cleanly — so anything printed since the last flush
-        // can be silently missing from the file on disk if you copy it
-        // while the server is still running (e.g. idle between clients),
-        // or if the process ever exits abnormally.
-        if (c == '\n') {
-            fileBuf->pubsync();
+        std::lock_guard<std::mutex> lock(mutex);
+        // Unfinished line (cout << "Loading..." << flush): with all logs on it is shown at once, like before.
+        if (g_debugLogs.load() && pending.size() > emitted) {
+            write(pending.substr(emitted), true, true);
+            emitted = pending.size();
         }
-
-        return (consoleResult == EOF || fileResult == EOF) ? EOF : c;
+        const int c = consoleBuf->pubsync();
+        const int f = fileBuf->pubsync();
+        return (c == 0 && f == 0) ? 0 : -1;
     }
-
-    int sync() override {
-        int consoleResult = consoleBuf->pubsync();
-        int fileResult = fileBuf->pubsync();
-        return (consoleResult == 0 && fileResult == 0) ? 0 : -1;
-    }
-#endif
 
 private:
-#ifdef _WIN32
-    int flushPending() {
-        if (pending.empty()) return 0;
-        std::streamsize n = static_cast<std::streamsize>(pending.size());
-        std::streamsize w = consoleBuf->sputn(pending.data(), n);
+    void addChar(char c) {
+        pending.push_back(c);
+        if (c != '\n') return;
+        // Complete line. Whatever of it was already written (a flushed partial line) is not written twice, and a
+        // line whose start the console has seen is finished there regardless of the mode.
+        const bool showOnConsole = emitted > 0 || g_debugLogs.load() || isQuietConsoleLine(pending);
+        write(pending.substr(emitted), showOnConsole, true);
+        fileBuf->pubsync();       // completed lines reach the disk at once (a copy of the file taken while running is complete)
+        if (showOnConsole) consoleBuf->pubsync();
         pending.clear();
-        return w == n ? 0 : EOF;
+        emitted = 0;
     }
-    std::string pending;       // guarded by pendingMutex
-    std::mutex pendingMutex;
-#endif
+
+    void write(const std::string& text, bool toConsole, bool toFile) {
+        if (toFile) fileBuf->sputn(text.data(), static_cast<std::streamsize>(text.size()));
+        if (toConsole) consoleBuf->sputn(text.data(), static_cast<std::streamsize>(text.size()));
+    }
+
+    std::string pending;       // the current, unfinished line (guarded by mutex)
+    size_t emitted = 0;        // how much of `pending` was already written out by sync()
+    std::mutex mutex;
     std::streambuf* consoleBuf;
     std::streambuf* fileBuf;
 };
@@ -101,7 +107,7 @@ std::streambuf* originalCoutBuf = nullptr;
 // which segfaults.
 void restoreCoutBuf() {
     if (originalCoutBuf) {
-        if (teeBuf) teeBuf->pubsync();  // Windows: a last line without '\n' is still waiting in the tee
+        if (teeBuf) teeBuf->flushAll();  // a last line without '\n' may still be waiting in the tee
         std::cout.rdbuf(originalCoutBuf);
     }
 }
@@ -123,4 +129,14 @@ void initLogger(const std::string& logFilePath) {
     std::atexit(restoreCoutBuf);
 
     std::cout << "[Logger] Logging this run to " << logFilePath << "\n";
+}
+
+void setDebugLogs(bool on) { g_debugLogs.store(on); }
+bool debugLogsEnabled() { return g_debugLogs.load(); }
+
+bool isQuietConsoleLine(const std::string& line) {
+    static const char* const kShown[] = {"[Join] ", "[Leave] ", "[Chat] ", "[Console] ", "[Server] "};
+    for (const char* p : kShown)
+        if (line.compare(0, std::char_traits<char>::length(p), p) == 0) return true;
+    return false;
 }

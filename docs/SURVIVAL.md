@@ -20,6 +20,7 @@ Only an explicit `false`, `0`, `no` or `off` switches `damage` and `pvp` off; a 
   drowning (15 s of air, then 2 per second), lava (4 per half second, sets you on fire), fire blocks,
   burning (1 per second, water puts it out), the void (4 per hit), suffocation inside a full block,
   starvation (stops at half a heart, Normal difficulty), other players, `/kill`.
+* Arrows and thrown tridents are their own causes (`Arrow`, `Trident`; armor reduces them), see `PROJECTILES.md`.
 * Armor reduces attacks only (vanilla formula, with toughness). Fall, drowning, lava, fire, void,
   suffocation and starvation ignore armor. The table of armor values is `kMaterials` in Survival.cpp,
   which source reduces what is `kCauses`.
@@ -36,5 +37,5 @@ Only an explicit `false`, `0`, `no` or `off` switches `damage` and `pvp` off; a 
 
 ## Not done
 
-Armor and weapon wear, enchantments, potion and status effects, knockback, difficulty setting,
+Armor wear, most enchantments, potion and status effects, difficulty setting (tools and weapons: TOOLS.md),
 beds / respawn anchors, experience loss, other damage sources (cactus, magma, lightning, mobs).

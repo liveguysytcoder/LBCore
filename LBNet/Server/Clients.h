@@ -1,4 +1,5 @@
 #pragma once
+#include "../../LBBNet/Server/StatusEffect.h"
 #include "../../LBBNet/World/Dimension.h"
 #include <iostream>
 #include <map>
@@ -28,6 +29,10 @@ using namespace std;
 // real IP (taken from the signaling request) and sin_port carries this
 // connection's unique id. See nethernet::connIdToAddr().
 struct ClientState {
+    std::vector<StatusEffect> effects;   // Server/Effects.h; saved with the player
+    float absorption = 0;                // extra hearts from the Absorption effect
+    float sentSpeed = -1.0f;             // movement speed last sent because of an effect, -1: none
+    bool effectsSynced = false;          // false: the client has to be told its effects again
     uint16_t index = 0;
 
     // Packet bodies queued via queueGamePacket() (GamePacketSender.cpp),
@@ -44,6 +49,7 @@ struct ClientState {
     // LBBNet/Packets/LoginPacket.h/.cpp). loggedIn stays false until a
     // Login packet with a valid identity token has been processed.
     bool loggedIn = false;
+    bool kicked = false;          // refused or kicked: its packets are ignored until the connection is closed
     string displayName;
     string xuid;
     string identityUUID;
@@ -153,6 +159,8 @@ struct ClientState {
     int64_t entityId = 0;
     // True once the full spawn sequence has gone out (safe to send game
     // packets to this client from other clients' handlers).
+    int weatherShown = -1;          // what Weather.cpp last sent (1 rain, 2 thunder); -1: nothing yet
+    int weatherDimension = -1;
     bool spawned = false;
     // Chunk the player was last streamed around + chunks the client holds.
     int32_t lastChunkX = 0, lastChunkZ = 0;
@@ -226,6 +234,23 @@ struct ClientState {
     // purpose) crafting-UI inventory: see
     // ItemStackRequestPacket.cpp's handleCraftCreative() comment.
     ItemStackSlot pendingCreatedOutput;
+    // Crafting (Crafting.h). craftGrid[0..3] is the 2x2 inventory grid (UI slots 28..31), craftGrid[4..12] the crafting
+    // table's 3x3 grid (slots 32..40). craftOutputPending: pendingCreatedOutput holds a crafting result (ingredients are
+    // already taken), as opposed to an item picked from the creative menu.
+    ItemStackSlot craftGrid[13];
+    // Other workstations that use the crafting module (Crafting.h): 0 none, 2 stonecutter, 3 smithing table.
+    // stationSlot: stonecutter [0] input; smithing [0] base, [1] addition, [2] template.
+    uint8_t craftStation = 0;
+    ItemStackSlot stationSlot[3];
+    bool craftTableOpen = false;
+    bool craftOutputPending = false;
+    int32_t craftTableX = 0, craftTableY = 0, craftTableZ = 0;
+    // Enchanting table (LBBNet/Server/Workstations.h): the three options the player was last offered, what they were made from,
+    // and the seed they come from (it changes after every enchantment, as in vanilla).
+    struct EnchantOffer { uint32_t netId = 0; int slot = 0, cost = 0; std::string name; std::vector<std::pair<int, int>> enchants; };
+    std::vector<EnchantOffer> enchantOffers;
+    std::string enchantSig;
+    uint32_t enchantSeed = 0;
     // Monotonically increasing; 0 is reserved for "slot is empty" (matches
     // StackRequestSlotInfo/StackResponseSlotInfo's own convention of
     // treating stackNetworkId<=0 as "none").
@@ -247,6 +272,35 @@ struct ClientState {
     float savedX = 0, savedY = 0, savedZ = 0, savedYaw = 0, savedPitch = 0;
     // Pose flags last broadcast to other players (sneak/sprint), to send changes only.
     int64_t lastPoseFlags = 0;
+
+    // The furnace / blast furnace / smoker screen this player has open (LBBNet/Server/FurnaceUI.h).
+    struct FurnaceWindow {
+        bool open = false;
+        int dim = 0;
+        int32_t x = 0, y = 0, z = 0;
+        int outBefore = 0;          // result-slot count when the current request began (pays the stored XP when something was taken)
+    } furnaceWin;
+
+    // The brewing stand screen this player has open (LBBNet/Server/BrewingUI.h).
+    struct BrewingWindow {
+        bool open = false;
+        int dim = 0;
+        int32_t x = 0, y = 0, z = 0;
+    } brewWin;
+
+    struct Ranged {                    // RangedUse.cpp
+        bool active = false;           // a draw has been started
+        uint64_t startTick = 0;        // ticking::gameTick() when it started
+        std::string item;              // what was in hand then
+        int slot = 0;
+        uint64_t nextThrowTick = 0;    // snowball / egg / xp bottle cooldown
+        uint64_t pearlUntilTick = 0;   // ender pearl cooldown (20 ticks)
+    } ranged;
+
+    // Experience (LBBNet/Server/Experience.h): whole levels, and the points collected towards the next one.
+    int xpLevel = 0, xpPoints = 0;
+    int xpSentLevel = -1;
+    float xpSentProgress = -1.0f;
 
     // Health, hunger and the timers behind damage (LBBNet/Server/Survival.h).
     struct Vitals {

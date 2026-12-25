@@ -34,3 +34,12 @@ bool blockIsPassable(const string& name);
 // solid block to attach to, rails/redstone/plates need solid ground, crops need farmland, and so on. Blocks with no
 // special rule always return true.
 bool blockCanSurviveAt(const string& name, int32_t x, int32_t y, int32_t z, int face);
+
+// Two-block-tall plants (peony, rose bush, lilac, sunflower, tall grass, large fern, pitcher plant): one block per half,
+// told apart by the state upper_block_bit. Placing one must create BOTH halves, and breaking/replacing either removes both.
+bool isDoublePlant(const string& name);
+// 0 = the block at (x,y,z) is no double plant half (or a lone one), 1 = lower half, 2 = upper half. Decided by the
+// neighbour of the same kind (a lower half stands on dirt, so a same-kind block below means this one is the upper half).
+int doublePlantHalf(int32_t x, int32_t y, int32_t z);
+// Network hash of the lower (upper=false) or upper (upper=true) half of the named double plant.
+int32_t doublePlantHash(const string& name, bool upper);

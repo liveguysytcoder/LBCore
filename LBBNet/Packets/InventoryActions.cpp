@@ -1,3 +1,4 @@
+#include "../Server/RangedUse.h"
 #include "InventoryActions.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
@@ -30,6 +31,7 @@ void handleMobEquipment(ClientState& state, const vector<uint8_t>& data) {
     const uint8_t windowId = data[data.size() - 1];
     const uint8_t hotbarSlot = data[data.size() - 2];
     if (windowId != 0 || hotbarSlot > 8) return; // only the player's own hotbar
+    if (state.selectedHotbarSlot != hotbarSlot) rangedUse::cancelDraw(state);
     state.selectedHotbarSlot = hotbarSlot;
 }
 

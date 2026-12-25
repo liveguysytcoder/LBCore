@@ -1,6 +1,9 @@
+#include "../Server/Survival.h"
+#include "../Server/Tick.h"
 #include "Config.h"
 #include "GameMode.h"
 #include "StartGamePacket.h"
+#include "../Server/Weather.h"
 #include "DataTypeHelper.h"
 #include "GamePacketSender.h"
 #include "ItemRegistryPacket.h"
@@ -126,7 +129,7 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
         writeZigZag32(packet, static_cast<int32_t>(GeneratorType::Overworld)); // 2: Generator Type
         writeZigZag32(packet, state.gameMode);                                 // 3: Game Type (this player's own mode)
         writeBool(packet, false);                                             // 4: Is Hardcore
-        writeZigZag32(packet, 2);   // 5: Game Difficulty (2 = Normal, as the gophertunnel/Dragonfly reference sends)
+        writeZigZag32(packet, survival::difficulty());   // 5: Game Difficulty
 
         // 6: Default Spawn Block Position — RE-CONFIRMED by fetching the
         // complete, current start_game.go directly (raw source, not a
@@ -160,8 +163,8 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
         writeBool(packet, true);   // 13: Education Features Enabled (reference sends true)
         writeString(packet, "");   // 14: Education Product ID
 
-        writeFloat(packet, 0.0f); // 15: Rain Level
-        writeFloat(packet, 0.0f); // 16: Lightning Level
+        writeFloat(packet, state.dimension == kOverworld && weather::raining() ? 1.0f : 0.0f); // 15: Rain Level
+        writeFloat(packet, state.dimension == kOverworld && weather::thundering() ? 1.0f : 0.0f); // 16: Lightning Level
 
         writeBool(packet, false); // 17: Has Confirmed Platform Locked Content
         writeBool(packet, true);  // 18: Multiplayer Game Intent
@@ -255,7 +258,7 @@ void sendStartGame(int sock, sockaddr_in clientAddr, ClientState& state) {
     writeZigZag32(packet, 0);         // Rewind History Size (0 = client-authoritative, no server rewind)
     writeBool(packet, true);          // Server Authoritative Block Breaking (reference: true)
 
-    writeUInt64(packet, 0);           // 11: Level Current Time
+    writeUInt64(packet, (uint64_t)ticking::dayTime());   // 11: Level Current Time (the server's time of day)
     writeZigZag32(packet, 0);         // 12: Enchantment Seed
 
     // 13: Block Properties: data-driven wool/concrete slabs and stairs (BlockPropertiesData.cpp).

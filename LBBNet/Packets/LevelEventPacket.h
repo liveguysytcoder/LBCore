@@ -4,11 +4,13 @@
 
 using namespace std;
 
-// Event IDs this project actually sends — StopRain/StopThunder, matching
+// Event IDs sent with sendLevelEvent (Weather.cpp). The stop pair matches
 // the real capture's post-spawn pair (packets #23/#24, both at (0,0,0)
 // with data=0, since weather effects don't use their coordinates). Values
 // confirmed against multiple independent PocketMine-derived sources.
 enum class LevelEventType : int32_t {
+    StartRain = 3001,      // data: strength (0..65535)
+    StartThunder = 3002,
     StopRain = 3003,
     StopThunder = 3004,
 };

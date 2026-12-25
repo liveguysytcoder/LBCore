@@ -412,16 +412,16 @@ static void testPvp() {
     v.posX = a.posX + 2.0f;
     giveSlot(a.mainInventory[0], "minecraft:diamond_sword", 1); a.selectedHotbarSlot = 0;
     CHECK(survival::handleAttack(a, uint64_t(v.entityId)));
-    CHECK(nearEq(v.vit.health, 13));
+    CHECK(nearEq(v.vit.health, 12));                                        // Bedrock diamond sword: 8
     ticks(10);
     for (int i = 0; i < 4; i++) giveSlot(v.armorItems[i], i == 0 ? "minecraft:iron_helmet" : i == 1 ? "minecraft:iron_chestplate" : i == 2 ? "minecraft:iron_leggings" : "minecraft:iron_boots", 1);
     v.vit.health = 20;
     survival::handleAttack(a, uint64_t(v.entityId));
-    CHECK(nearEq(v.vit.health, 20 - survival::reduceForArmor(7, 15, 0), 0.05f));     // armor works against hits
+    CHECK(nearEq(v.vit.health, 20 - survival::reduceForArmor(8, 15, 0), 0.05f));     // armor works against hits
     ticks(10); v.vit.health = 20;
     a.vit.fallDistance = 2;                                                  // a critical hit
     survival::handleAttack(a, uint64_t(v.entityId));
-    CHECK(nearEq(v.vit.health, 20 - survival::reduceForArmor(10.5f, 15, 0), 0.05f));
+    CHECK(nearEq(v.vit.health, 20 - survival::reduceForArmor(12, 15, 0), 0.05f));
     ticks(10); v.vit.health = 20; a.vit.fallDistance = 0;
     // pvp=false, damage=false.
     g_cfg.pvp = false; applyCfg();
@@ -445,8 +445,8 @@ static void testPvp() {
     v.dimension = kOverworld;
     CHECK(!survival::handleAttack(a, 99999));
     CHECK(survival::handleAttack(a, uint64_t(a.entityId)) == false);        // not yourself
-    CHECK(nearEq(survival::weaponDamage("minecraft:stone_axe"), 4) && nearEq(survival::weaponDamage("minecraft:wooden_sword"), 4) &&
-          nearEq(survival::weaponDamage("minecraft:apple"), 1) && nearEq(survival::weaponDamage("minecraft:netherite_sword"), 8));
+    CHECK(nearEq(survival::weaponDamage("minecraft:stone_axe"), 5) && nearEq(survival::weaponDamage("minecraft:wooden_sword"), 5) &&
+          nearEq(survival::weaponDamage("minecraft:apple"), 1) && nearEq(survival::weaponDamage("minecraft:netherite_sword"), 9));
 }
 
 static void testSaving(const fs::path& dir) {
@@ -458,11 +458,13 @@ static void testSaving(const fs::path& dir) {
     CHECK(nearEq(s.vit.health, 20) && s.vit.food == 20);
     s.spawned = true; s.receivedAuthInput = true; s.posX = 5; s.posY = 70; s.posZ = 5;
     s.vit.health = 7; s.vit.food = 12; s.vit.saturation = 3;
+    s.xpLevel = 12; s.xpPoints = 5;
     savePlayerData(s);
     ClientState t;
     t.xuid = s.xuid; t.displayName = "Saver";
     loadPlayerData(t);
     CHECK(nearEq(t.vit.health, 7) && t.vit.food == 12 && nearEq(t.vit.saturation, 3) && t.hasSavedPosition);
+    CHECK(t.xpLevel == 12 && t.xpPoints == 5);          // experience is saved with the player
     // Left on the death screen: back alive at the spawn, in the Overworld.
     s.vit.dead = true; s.vit.health = 0; s.dimension = kNether;
     savePlayerData(s);

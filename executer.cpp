@@ -1,16 +1,24 @@
+#include "LBBNet/Server/Weather.h"
+#include "LBBNet/Server/MapData.h"
+#include "LBBNet/Server/Tick.h"
+#include "LBBNet/Server/FurnaceUI.h"
+#include "LBBNet/Server/BrewingUI.h"
 #include "LBBNet/World/WorldEdits.h"
 #include "LBBNet/World/Gravity.h"
 #include "LBBNet/World/Liquids.h"
+#include "LBBNet/World/Openables.h"
 #include "LBBNet/World/EntitySave.h"
 #include "LBBNet/World/WorldState.h"
 #include "LBBNet/Server/Permissions.h"
 #include "LBBNet/Server/PlayerData.h"
 #include "LBBNet/World/ImportedWorld.h"
 #include "LBBNet/World/MapEntities.h"
+#include "LBBNet/World/MobSave.h"
 #include "LBBNet/World/SpawnPoint.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include "LBBNet/Server/Access.h"
 #include "LBNet/Server/ServerManager.h"
 #include "LBBNet/Server/ServerManager.h"
 #include "LBBNet/Packets/Encryption.h"
@@ -33,6 +41,12 @@ int main() {
     // Must run before LBStart(), since Server.cpp reads the port/bind
     // address from this at bind() time.
     loadConfig();
+
+    // Console view: all debug lines, or only joins / leaves / chat / console commands (debug-logs=false).
+    // The log file is not affected. Type "debug on" / "debug off" into the console to switch while running.
+    setDebugLogs(getConfig().debugLogs);
+    cout << "[Server] LBCore is starting. Debug logs are " << (getConfig().debugLogs ? "ON" : "OFF (quiet console)")
+         << " - type \"debug " << (getConfig().debugLogs ? "off" : "on") << "\" to switch, \"help\" for commands\n";
 
     // Needed before the first client can log in — real (Xbox Live signed
     // in, online) clients go through the encryption handshake right after
@@ -61,6 +75,7 @@ int main() {
         return 1;
     }
     while (mapSource.size() > 1 && (mapSource.back() == '/' || mapSource.back() == '\\')) mapSource.pop_back();
+    vector<mobs::MapMob> mapMobs;
     if (!mapSource.empty()) {
         const string stem = filesystem::path(mapSource).stem().string();
         worldPath = "worlds/" + getConfig().levelName + "_import_" + stem;
@@ -75,6 +90,7 @@ int main() {
         }
         {
             ImportedEntityRecords entityRecords = takeImportedEntityRecords();   // always released, shown only if enabled
+            mapMobs = mobs::parseMapMobs(entityRecords);
             if (getConfig().mapEntities) loadMapEntities(std::move(entityRecords));
             else cout << "[MapEntities] disabled by map-entities=false\n";
         }
@@ -122,7 +138,9 @@ int main() {
                        /*spawnX=*/0, /*spawnY=*/4, /*spawnZ=*/0);
     loadBlockEdits(worldPath);
     liquid::load(worldPath);   // waterlogging + unfinished flow; must come after loadBlockEdits // restore placed/broken blocks from worlds/<level>/block_edits.bin
+    openables::load(worldPath);  // buttons that were still pressed
     loadBlockData(worldPath);
+    maps::load(worldPath);
     settleLooseGravityBlocksNow(); // saved sand/gravel/... floating in mid-air drops to the ground
     // Where players join and respawn: level.dat's spawn, or the nearest safe spot. After the block edits are
     // loaded, so a spawn players built over or dug out is judged as it is now.
@@ -131,10 +149,19 @@ int main() {
     // Who is an operator (permissions.json + `operators=`), and where players' inventories
     // are saved (worlds/<level>/players/). Both must be ready before the first login.
     perm::load();
+    joinrules::load();          // whitelist.json, banned-players.json
+    furnace::installHooks(); // a broken furnace drops what is inside
+    furnace::setPlayerSaveHook([](const ClientState& st) { savePlayerData(st); });
+    brewing::installHooks();
+    brewing::setPlayerSaveHook([](const ClientState& st) { savePlayerData(st); });
     initPlayerData(worldPath);
+    ticking::load(worldPath);            // game time, time of day and the day-cycle rule
+    weather::load(worldPath);
     loadEntities(worldPath); // dropped items and falling blocks from the last run
+    mobs::loadMobs(worldPath, std::move(mapMobs), getConfig().importMapMobs);
 
     LBBStart();
+    cout << "[Server] Ready. Listening on port " << getConfig().port << " (max " << getConfig().maxPlayers << " players)\n";
     LBStart();
     platformShutdown();
     return 0;

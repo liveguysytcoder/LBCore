@@ -1,4 +1,13 @@
+#include "../World/ImportedWorld.h"
+#include "Experience.h"
+#include "Crafting.h"
 #include "Survival.h"
+#include "Effects.h"
+#include "ItemRules.h"
+#include "Weather.h"
+#include "ToolRules.h"
+#include "ToolUse.h"
+#include "RangedUse.h"
 #include "../../Config/Config.h"
 #include "../Packets/DataTypeHelper.h"
 #include "../Packets/GamePacketSender.h"
@@ -26,7 +35,7 @@ namespace survival {
 namespace {
 
 constexpr float kEyeHeight = 1.62f;
-constexpr int kDifficulty = 2;                    // StartGame announces Normal
+std::string g_mobKiller;                          // set only while hurtByMob() runs
 constexpr int kMaxAir = 300;
 constexpr int kHurtFrames = 10;                   // half a second
 constexpr int kJoinGraceTicks = 60;               // three seconds without damage after joining / respawning / moving
@@ -50,6 +59,13 @@ constexpr CauseInfo kCauses[] = {
     /* Starvation  */ {false, false, true,  "death.attack.starve"},
     /* Kill        */ {false, true,  false, "death.attack.generic"},
     /* Attack      */ {true,  false, true,  "death.attack.player"},
+    /* Arrow       */ {true,  false, true,  "death.attack.arrow"},
+    /* Trident     */ {true,  false, true,  "death.attack.trident"},
+    /* MobAttack   */ {true,  false, true,  "death.attack.mob"},
+    /* Explosion   */ {true,  false, true,  "death.attack.explosion.player"},
+    /* Magic       */ {false, false, true,  "death.attack.magic"},
+    /* Wither      */ {false, false, true,  "death.attack.wither"},
+    /* Thorns      */ {false, false, true,  "death.attack.generic"},
 };
 
 const CauseInfo& info(Cause c) { return kCauses[size_t(c)]; }
@@ -101,6 +117,26 @@ constexpr Food_ kFoods[] = {
     {"golden_apple", 4, 9.6f, nullptr}, {"enchanted_golden_apple", 4, 9.6f, nullptr},
     {"golden_carrot", 6, 14.4f, nullptr}, {"chorus_fruit", 4, 2.4f, nullptr},
 };
+
+// ------------------------------------------------------------------ armor enchantments
+constexpr int kProtection = 0, kFireProtection = 1, kFeatherFalling = 2, kBlastProtection = 3, kProjectileProtection = 4,
+              kThorns = 5, kRespiration = 6, kSharpness = 9, kFireAspect = 13, kVanishing = 28, kImpaling = 29,
+              kDensity = 39, kBreach = 40;
+
+// Protection points of everything worn against this cause; each is 4% less damage, at most 80%.
+int protectionPoints(const ClientState& s, Cause c) {
+    if (c == Cause::Void || c == Cause::Kill || c == Cause::Starvation) return 0;
+    const bool fire = c == Cause::Fire || c == Cause::OnFire || c == Cause::Lava;
+    int points = 0;
+    for (const auto& a : s.armorItems) {
+        points += toolrules::enchantLevel(a, kProtection);
+        if (fire) points += 2 * toolrules::enchantLevel(a, kFireProtection);
+        if (c == Cause::Explosion) points += 2 * toolrules::enchantLevel(a, kBlastProtection);
+        if (c == Cause::Arrow || c == Cause::Trident) points += 2 * toolrules::enchantLevel(a, kProjectileProtection);
+        if (c == Cause::Fall) points += 3 * toolrules::enchantLevel(a, kFeatherFalling);
+    }
+    return min(points, 20);
+}
 
 // ------------------------------------------------------------------ world look-ups
 string blockAt(int32_t x, int32_t y, int32_t z) { return trueBlockAt(x, y, z); }
@@ -170,11 +206,16 @@ void sendDeathMessage(const ClientState& victim, Cause cause, const ClientState*
         writeBool(p, true);                   // needs translation
         writeUByte(p, 2);                     // category: message with parameters
         writeUByte(p, 2);                     // type: translation
-        writeString(p, info(cause).deathKey);
-        const bool two = cause == Cause::Attack && by;
+        const bool shot = cause == Cause::Arrow || cause == Cause::Trident;     // these keys name the shooter
+        const bool mob = !g_mobKiller.empty();
+        writeString(p, shot && !by && !mob ? "death.attack.generic" : info(cause).deathKey);
+        const bool two = ((cause == Cause::Attack || shot) && by) || mob;
         writeVarInt(p, two ? 2 : 1);
         writeString(p, victim.displayName);
-        if (two) writeString(p, by->displayName);
+        if (two) {
+            const string bare = g_mobKiller.rfind("minecraft:", 0) == 0 ? g_mobKiller.substr(10) : g_mobKiller;
+            writeString(p, mob ? "%entity." + bare + ".name" : by->displayName);
+        }
         writeBool(p, false);                  // queue?
         writeString(p, "");                   // xuid
         writeString(p, "");                   // platform chat id
@@ -191,12 +232,24 @@ void refreshMetadata(ClientState& s) {
     broadcastPoseIfChanged(s);
 }
 
+// ------------------------------------------------------------------ knockback
+// SetActorMotion to the victim itself: its client moves it, and the others see the positions it then reports.
+void knockBack(ClientState& victim, const ClientState& attacker, int extraLevels) {
+    float dx = victim.posX - attacker.posX, dz = victim.posZ - attacker.posZ;
+    float len = sqrtf(dx * dx + dz * dz);
+    if (len < 0.01f) {                                   // standing inside each other: away from where the attacker looks
+        const float yaw = attacker.yaw * 3.14159265f / 180.0f;
+        dx = -sinf(yaw); dz = cosf(yaw); len = 1.0f;
+    }
+    knockBackAlong(victim, dx / len, dz / len, 0.4f + 0.3f * float(min(extraLevels, 5)));
+}
+
 // ------------------------------------------------------------------ death
 void dropAll(ClientState& v) {
     const float x = v.posX, y = v.posY - kEyeHeight + 0.4f, z = v.posZ;
     int dropped = 0;
     auto drop = [&](ClientState::ItemStackSlot& slot) {
-        if (slot.count == 0 || slot.name.empty()) { slot = ClientState::ItemStackSlot(); return; }
+        if (slot.count == 0 || slot.name.empty() || toolrules::enchantLevel(slot, kVanishing) > 0) { slot = ClientState::ItemStackSlot(); return; }
         const float angle = float(rand() % 628) / 100.0f, speed = 0.08f + float(rand() % 10) / 100.0f;
         spawnDroppedItem(slot, x, y, z, cosf(angle) * speed, 0.2f, sinf(angle) * speed, 1000);
         slot = ClientState::ItemStackSlot();
@@ -213,15 +266,19 @@ void dropAll(ClientState& v) {
 void die(ClientState& v, Cause cause, ClientState* by) {
     ClientState::Vitals& t = v.vit;
     t.dead = true;
+    crafting::returnItems(v, false);     // grid, uncollected result and cursor back into the inventory (dropped below)
     t.health = 0;
     t.fireTicks = 0;
     t.fallDistance = 0;
     t.hurtTicks = 0;
     v.isBreakingBlock = false;
+    rangedUse::cancelDraw(v);
     cout << "[Survival] " << v.displayName << " died (" << info(cause).deathKey << ")\n";
+    effects::clear(v);
     sendVitals(v, true);
     broadcastEntityEvent(v, kEventDeath);        // the death animation; for the player itself the death screen
     sendDeathMessage(v, cause, by);
+    experience::onDeath(v, getConfig().keepInventory);     // level x 7 points (at most 100) drop as orbs; the level starts again at 0
     if (!getConfig().keepInventory) {
         dropAll(v);
         resyncInventory(v);
@@ -256,7 +313,8 @@ void tickHunger(ClientState& s) {
     } else if (v.food <= 0) {                                                 // starving
         if (++v.regenTimer >= 80) {
             v.regenTimer = 0;
-            const float floorHp = kDifficulty >= 3 ? 0.0f : kDifficulty == 2 ? 1.0f : 10.0f;
+            const int level = difficulty();
+            const float floorHp = level >= 3 ? 0.0f : level == 2 ? 1.0f : 10.0f;
             if (v.health > floorHp) hurt(s, Cause::Starvation, 1.0f);
         }
     } else {
@@ -284,8 +342,11 @@ void tickEnvironment(ClientState& s) {
     if ((v.fireTicks > 0) != v.sentOnFire) refreshMetadata(s);
 
     // Breathing.
-    if (fluidAround(x, eye, z, liquid::Kind::Water)) {
-        if (--v.airSupply <= -20) { v.airSupply = 0; hurt(s, Cause::Drowning, 2.0f); }
+    if (fluidAround(x, eye, z, liquid::Kind::Water) && !effects::level(s, effects::WaterBreathing) &&
+        !effects::level(s, effects::ConduitPower)) {
+        const int breath = toolrules::enchantLevel(s.armorItems[0], kRespiration);
+        if (breath > 0 && rand() % (breath + 1) != 0) {}
+        else if (--v.airSupply <= -20) { v.airSupply = 0; hurt(s, Cause::Drowning, 2.0f); }
     } else if (v.airSupply < kMaxAir) {
         v.airSupply = min(kMaxAir, v.airSupply + 4);
     }
@@ -303,6 +364,8 @@ void tickPlayer(ClientState& s) {
     DimensionScope scope(s.dimension);
     if (v.hurtTicks > 0) v.hurtTicks--;
     if (v.graceTicks > 0) v.graceTicks--;
+    effects::tick(s);                                 // durations run in every game mode
+    if (v.dead) return;
 
     if (!canTakeDamage(s)) {                          // creative, spectator, or damage switched off: nothing to lose
         v.fireTicks = 0;
@@ -345,24 +408,7 @@ float reduceForArmor(float damage, float defense, float toughness) {
     return damage * (1.0f - effective / 25.0f);
 }
 
-float weaponDamage(const string& itemName) {
-    string n = itemName.compare(0, 10, "minecraft:") == 0 ? itemName.substr(10) : itemName;
-    if (n == "trident") return 9.0f;
-    static const struct { const char* material; float sword, axe, pickaxe, shovel; } kTools[] = {
-        {"wooden", 4, 3, 2, 2}, {"golden", 4, 3, 2, 2}, {"stone", 5, 4, 3, 3},
-        {"iron", 6, 5, 4, 4},   {"diamond", 7, 6, 5, 5}, {"netherite", 8, 7, 6, 6},
-    };
-    for (const auto& m : kTools) {
-        const string prefix = string(m.material) + "_";
-        if (n.compare(0, prefix.size(), prefix) != 0) continue;
-        const string kind = n.substr(prefix.size());
-        if (kind == "sword") return m.sword;
-        if (kind == "axe") return m.axe;
-        if (kind == "pickaxe") return m.pickaxe;
-        if (kind == "shovel") return m.shovel;
-    }
-    return 1.0f;
-}
+float weaponDamage(const string& itemName) { return toolrules::attackDamage(itemName); }
 
 bool foodValue(const string& itemName, Food& out) {
     const string n = itemName.compare(0, 10, "minecraft:") == 0 ? itemName.substr(10) : itemName;
@@ -382,7 +428,7 @@ void sendVitals(ClientState& s, bool force) {
     const bool healthChanged = force || fabsf(v.health - v.sentHealth) > 0.001f;
     const bool foodChanged = force || v.food != v.sentFood || fabsf(v.saturation - v.sentSaturation) >= 0.5f;
     if (healthChanged) {
-        sendUpdateAttributesHealth(serverSocket, s.addr, s, v.health, v.maxHealth, 0.0f);
+        sendUpdateAttributesHealth(serverSocket, s.addr, s, v.health, v.maxHealth, s.absorption);
         v.sentHealth = v.health;
     }
     if (foodChanged) {
@@ -391,6 +437,7 @@ void sendVitals(ClientState& s, bool force) {
         v.sentSaturation = v.saturation;
     }
     if (healthChanged || foodChanged) flushGamePackets(serverSocket, s.addr, s);
+    if (force) experience::sync(s, true);       // respawn, dimension change: the level bar is sent again with health and food
 }
 
 void heal(ClientState& s, float amount) {
@@ -398,6 +445,31 @@ void heal(ClientState& s, float amount) {
     if (v.dead || amount <= 0) return;
     v.health = fminf(v.maxHealth, v.health + amount);
 }
+
+void knockBackAlong(ClientState& victim, float dirX, float dirZ, float horizontalStrength) {
+    const float len = sqrtf(dirX * dirX + dirZ * dirZ);
+    const float ux = len > 1e-6f ? dirX / len : 0.0f, uz = len > 1e-6f ? dirZ / len : 0.0f;
+    float resist = 0;
+    for (const auto& a : victim.armorItems)
+        if (a.count && a.name.compare(0, 20, "minecraft:netherite_") == 0) resist += 0.1f;
+    const float keep = fmaxf(0.0f, 1.0f - resist);
+    const float horizontal = horizontalStrength * keep;
+    vector<uint8_t> p;
+    writeVarInt(p, 40);                                  // SetActorMotion
+    writeVarInt64(p, 1);                                 // the victim's own view of itself
+    writeFloat(p, ux * horizontal);
+    writeFloat(p, 0.4f * keep);
+    writeFloat(p, uz * horizontal);
+    writeVarInt64(p, 0);                                 // tick
+    queueGamePacket(victim, p);
+    flushGamePackets(serverSocket, victim.addr, victim);
+}
+
+void ignite(ClientState& s, int ticks) {
+    if (canTakeDamage(s) && s.vit.fireTicks < ticks) s.vit.fireTicks = ticks;
+}
+
+void hurtAnimation(ClientState& s) { broadcastEntityEvent(s, kEventHurt); }
 
 void fullHeal(ClientState& s) {
     s.vit.health = s.vit.maxHealth;
@@ -413,6 +485,7 @@ float hurt(ClientState& victim, Cause cause, float amount, ClientState* attacker
         return v.maxHealth;
     }
     if (ci.survivalOnly && !canTakeDamage(victim)) return 0;
+    if ((cause == Cause::Fire || cause == Cause::OnFire || cause == Cause::Lava) && effects::level(victim, effects::FireResistance)) return 0;
     if (!ci.bypassesFrames) {
         if (v.graceTicks > 0) return 0;
         if (v.hurtTicks > 0) {                         // vanilla: only a stronger hit during the frames counts, by the difference
@@ -428,10 +501,28 @@ float hurt(ClientState& victim, Cause cause, float amount, ClientState* attacker
     if (ci.armor) {
         float tough = 0;
         const float defense = armorDefense(victim, &tough);
-        amount = reduceForArmor(amount, defense, tough);
+        const float after = reduceForArmor(amount, defense, tough);
+        float kept = amount > 0 ? after / amount : 1.0f;
+        if (cause == Cause::Attack && attacker)          // Breach weakens the armor of whoever a mace hits
+            kept = fminf(1.0f, kept + 0.15f * float(toolrules::enchantLevel(
+                                              attacker->mainInventory[attacker->selectedHotbarSlot < 9 ? attacker->selectedHotbarSlot : 0], kBreach)));
+        amount *= kept;
     }
-    amount = fminf(amount, v.health);
+    if (cause != Cause::Void)
+        amount *= fmaxf(0.0f, 1.0f - 0.2f * float(effects::level(victim, effects::Resistance)));
+    amount *= 1.0f - 0.04f * float(protectionPoints(victim, cause));
+    const float soaked = fminf(amount, victim.absorption);       // absorption hearts go first
+    amount = fminf(amount - soaked, v.health);
+    victim.absorption -= soaked;
+    if (soaked > 0) v.sentHealth = -1.0f;
     v.health -= amount;
+    amount += soaked;
+    // Thorns: the one who hit may be hurt back (the Thorns cause itself never does this).
+    if (attacker && attacker != &victim && (cause == Cause::Attack || cause == Cause::Arrow || cause == Cause::Trident))
+        for (const auto& a : victim.armorItems) {
+            const int thorns = toolrules::enchantLevel(a, kThorns);
+            if (thorns > 0 && rand() % 100 < 15 * thorns) { hurt(*attacker, Cause::Thorns, float(1 + rand() % 4)); break; }
+        }
     exhaust(victim, 0.1f);
     cout << "[Survival] " << victim.displayName << " took " << amount << " damage (" << info(cause).deathKey << "), health "
          << v.health << "\n";
@@ -444,22 +535,28 @@ float hurt(ClientState& victim, Cause cause, float amount, ClientState* attacker
     return amount;
 }
 
+float hurtByMob(ClientState& victim, Cause cause, float amount, const std::string& mobType) {
+    g_mobKiller = mobType;
+    const float done = hurt(victim, cause, amount);
+    g_mobKiller.clear();
+    return done;
+}
+
+int difficulty() {
+    const int configured = getConfig().difficulty;
+    if (configured >= 0) return configured;
+    int64_t saved = 0;
+    if (importedWorldActive() && importedLevelInt("Difficulty", saved) && saved >= 0 && saved <= 3) return int(saved);
+    return 2;
+}
+
 void kill(ClientState& victim, ClientState* by) { hurt(victim, Cause::Kill, 1000.0f, by); }
 
 void tickOnce() {
     forEachClient([](ClientState& c) { tickPlayer(c); });
 }
 
-void tick() {
-    using Clock = chrono::steady_clock;
-    static Clock::time_point last = Clock::now();
-    const auto now = Clock::now();
-    int ticks = int(chrono::duration_cast<chrono::milliseconds>(now - last).count() / 50);
-    if (ticks <= 0) return;
-    last += chrono::milliseconds(ticks * 50);
-    if (ticks > 5) { last = now; ticks = 5; }          // after a stall do not replay seconds of damage
-    for (int i = 0; i < ticks; i++) tickOnce();
-}
+void tick() { tickOnce(); }     // ONE game tick (the tick system calls this 20 times a second)
 
 void onMove(ClientState& s) {
     ClientState::Vitals& v = s.vit;
@@ -479,7 +576,8 @@ void onMove(ClientState& s) {
     const float feet = y - kEyeHeight;
     const string inside = blockAt(cell(x), cell(feet + 0.1f), cell(z));
     const bool wet = fluidAround(x, feet + 0.1f, z, liquid::Kind::Water) || fluidAround(x, feet + 0.1f, z, liquid::Kind::Lava);
-    if (wet || climbable(inside) || slowsFall(inside) || v.gliding) { v.fallDistance = 0; return; }
+    if (wet || climbable(inside) || slowsFall(inside) || v.gliding || effects::level(s, effects::SlowFalling) ||
+        effects::level(s, effects::Levitation)) { v.fallDistance = 0; return; }
 
     if (dy < 0) v.fallDistance += -dy;
     else if (dy > 0) v.fallDistance = fmaxf(0.0f, v.fallDistance - dy);
@@ -488,8 +586,9 @@ void onMove(ClientState& s) {
     if (landed) {
         const float distance = v.fallDistance;
         v.fallDistance = 0;
-        if (distance > 3.0f) {
-            float damage = ceilf(distance - 3.0f);
+        const float safe = 3.0f + float(effects::level(s, effects::JumpBoost));
+        if (distance > safe) {
+            float damage = ceilf(distance - safe);
             const string below = blockAt(cell(x), cell(feet - 0.2f), cell(z));
             if (below == "minecraft:slime_block") damage = 0;
             else if (below == "minecraft:hay_block" || below == "minecraft:honey_block") damage *= 0.2f;
@@ -530,19 +629,49 @@ bool handleAttack(ClientState& attacker, uint64_t targetEntityId) {
     const float dy = (victim->posY - kEyeHeight + 0.9f) - attacker.posY;
     if (dx * dx + dy * dy + dz * dz > kReach * kReach) return true;
 
-    const ClientState::ItemStackSlot& held = attacker.mainInventory[attacker.selectedHotbarSlot < 36 ? attacker.selectedHotbarSlot : 0];
-    float damage = held.count ? weaponDamage(held.name) : 1.0f;
-    if (attacker.vit.fallDistance > 0.0f && !attacker.isSprinting) damage *= 1.5f;     // a hit while falling is critical
+    const ClientState::ItemStackSlot held = attacker.mainInventory[attacker.selectedHotbarSlot < 9 ? attacker.selectedHotbarSlot : 0];
+    float damage = effects::meleeDamage(attacker.effects, held.count ? weaponDamage(held.name) : 1.0f);
+    damage += 1.25f * float(toolrules::enchantLevel(held, kSharpness));
+    if (toolrules::enchantLevel(held, kImpaling) > 0 && isWet(*victim)) damage += 2.5f * float(toolrules::enchantLevel(held, kImpaling));
+    if (attacker.vit.fallDistance > 0.0f) {
+        damage *= 1.5f;                                                                // a hit while falling is critical
+        damage += 0.5f * float(toolrules::enchantLevel(held, kDensity)) * attacker.vit.fallDistance;
+    }
+    // Bedrock has no attack cooldown. What limits hits is the victim's half second of invulnerability (hurt()):
+    // only a hit that lands wears the weapon, and only a fresh one (not a stronger follow-up) knocks back.
+    const bool fresh = victim->vit.hurtTicks == 0;
+    if (hurt(*victim, Cause::Attack, damage, &attacker) <= 0) return true;
     exhaust(attacker, 0.1f);
-    hurt(*victim, Cause::Attack, damage, &attacker);
+    if (const int flames = toolrules::enchantLevel(held, kFireAspect)) ignite(*victim, 80 * flames);
+    if (fresh && !victim->vit.dead)
+        knockBack(*victim, attacker, toolrules::enchantLevel(held, toolrules::kKnockback) + (attacker.isSprinting ? 1 : 0));
+    if (held.count) tooluse::wearHeld(attacker, toolrules::attackWear(held.name));
     return true;
 }
 
 bool handleConsume(ClientState& s) {
     ClientState::ItemStackSlot& held = s.mainInventory[s.selectedHotbarSlot < 36 ? s.selectedHotbarSlot : 0];
     Food f;
-    if (s.vit.dead || held.count == 0 || !foodValue(held.name, f)) return false;
+    if (s.vit.dead || held.count == 0) return false;
+    if (held.name == "minecraft:potion" || held.name == "minecraft:milk_bucket") {
+        const string name = held.name;
+        const uint32_t aux = held.aux;
+        if (s.gameMode != gm::Creative) {             // the empty container takes its place
+            ResolvedItem empty;
+            held = ClientState::ItemStackSlot();
+            if (resolveItemName(name == "minecraft:potion" ? "glass_bottle" : "bucket", 0, empty)) {
+                held.name = empty.name; held.aux = empty.aux; held.blockRuntimeId = empty.blockRuntimeId;
+                held.count = 1; held.stackNetworkId = s.nextStackNetworkId++;
+            }
+        }
+        if (name == "minecraft:potion") effects::applyPotion(s, &s, aux, 1.0f, 1.0f);
+        else effects::consumed(s, name);
+        resyncInventory(s);
+        return true;
+    }
+    if (!foodValue(held.name, f)) return false;
     if (s.vit.food >= 20 && !f.alwaysEdible) { resyncInventory(s); return true; }   // the client was wrong: give the item back
+    const string eaten = held.name;
     s.vit.food = min(20, s.vit.food + f.nutrition);
     s.vit.saturation = fminf(float(s.vit.food), s.vit.saturation + f.saturation);
     if (s.gameMode != gm::Creative) {
@@ -554,12 +683,21 @@ bool handleConsume(ClientState& s) {
             if (resolveItemName(f.leftover, 0, item)) addItemToInventory(s, item, 1);
         }
     }
+    effects::consumed(s, eaten);
     resyncInventory(s);
     sendVitals(s);
     return true;
 }
 
+bool isWet(const ClientState& s) {
+    DimensionScope scope(s.dimension);
+    const float feet = s.posY - kEyeHeight;
+    return fluidAround(s.posX, feet + 0.1f, s.posZ, liquid::Kind::Water) || (s.dimension == kOverworld && weather::raining());
+}
+
 void revive(ClientState& s) {
+    s.absorption = 0;
+    s.effectsSynced = false;
     const bool wasDead = s.vit.dead;
     s.vit = ClientState::Vitals();
     s.vit.graceTicks = kJoinGraceTicks;

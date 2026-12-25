@@ -226,16 +226,20 @@ void upgradeBlockEntityForClient(Tag& e) {
     if (id == "Sign" || id == "HangingSign") upgradeSign(e);
     else if (id == "Skull") upgradeSkull(e);
     else if (id == "Chest") e.fields.erase("Items");
+    else if (id == "Furnace" || id == "BlastFurnace" || id == "Smoker") { e.fields.erase("Items"); e.fields.erase("LBItems"); }   // the screen gets them when it opens
+    else if (id == "BrewingStand") { e.fields.erase("Items"); e.fields.erase("LBItems"); e.fields.erase("LBBrewing"); }
     else if (id == "ItemFrame" || id == "GlowItemFrame") upgradeItemFrame(e);
 }
 
-vector<ChestItem> chestItemsFrom(const Tag& entity) {
+vector<ChestItem> chestItemsFrom(const Tag& entity) { return itemsFrom(entity, 27); }
+
+vector<ChestItem> itemsFrom(const Tag& entity, int maxSlots) {
     vector<ChestItem> out;
     const Tag* items = entity.get("Items");
     if (!items || items->type != 9) return out;
     for (const Tag& e : items->list) {
         ChestItem c;
-        if (e.type == 10 && chestItem(e, c) && c.slot >= 0 && c.slot < 27) out.push_back(std::move(c));
+        if (e.type == 10 && chestItem(e, c) && c.slot >= 0 && c.slot < maxSlots) out.push_back(std::move(c));
     }
     return out;
 }

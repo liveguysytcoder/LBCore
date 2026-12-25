@@ -1,13 +1,21 @@
+#include "../Server/FurnaceUI.h"
+#include "../Server/BrewingUI.h"
 #include "ItemUse.h"
 #include "BlockSounds.h"
 #include "Bucket.h"
 #include "ChestView.h"
 #include "DataTypeHelper.h"
 #include "BlockPlacement.h"
+#include "BlockHash.h"
 #include "UpdateBlockBroadcast.h"
 #include "ReachCheck.h"
 #include "GameMode.h"
 #include "../Server/Protection.h"
+#include "../Server/ToolUse.h"
+#include "../Server/Crafting.h"
+#include "../Server/MapNet.h"
+#include "../Server/ProjectileRules.h"
+#include "../Server/RangedUse.h"
 #include "CreativeItemData.h"
 #include "ItemLookup.h"
 #include "InventoryActions.h"
@@ -17,6 +25,7 @@
 #include "../../LBNet/Server/Server.h"
 #include "../World/WorldEdits.h"
 #include "../World/WorldState.h"
+#include "../World/Openables.h"
 #include "../World/Gravity.h"
 #include <cmath>
 #include <stdexcept>
@@ -141,6 +150,12 @@ void handleItemUse(int sock, sockaddr_in clientAddr, ClientState& state, const I
     const uint8_t sel = state.selectedHotbarSlot < 9 ? state.selectedHotbarSlot : 0;
     ClientState::ItemStackSlot& held = state.mainInventory[sel];
 
+    // An empty map used in the air becomes a filled map of the surroundings.
+    if (tx.actionType == 1 && maps::useEmptyMap(state)) return;
+
+    // Bows, crossbows, tridents and throwables (RangedUse.cpp). Click in the air only.
+    if (tx.actionType == 1 && !state.vit.dead && rangedUse::onUse(state)) return;
+
     // The cell next to the clicked face: where the client predicts the new block.
     int32_t nx = tx.bx, ny = tx.by, nz = tx.bz;
     switch (tx.face) {
@@ -161,16 +176,71 @@ void handleItemUse(int sock, sockaddr_in clientAddr, ClientState& state, const I
         }
     }
 
+    // Doors, trapdoors, gates, levers and buttons (World/Openables.h). Whatever happens, a click on one never goes on
+    // to place a block; iron doors and iron trapdoors are not ours, so placing against them works as before.
+    if (tx.actionType == 0 && !(state.isSneaking && held.count) && state.gameMode != gm::Spectator) {
+        const string clicked = trueBlockAt(tx.bx, tx.by, tx.bz);
+        if (openables::handOperable(clicked)) {
+            const auto refuse = [&]() {
+                rejectPlacement(sock, clientAddr, state, tx, nx, ny, nz);
+                int32_t oy;
+                if (openables::otherHalf(tx.bx, tx.by, tx.bz, oy))
+                    sendUpdateBlockTo(state, tx.bx, oy, tx.bz, trueBlockHashAt(tx.bx, oy, tx.bz));
+            };
+            constexpr uint8_t kSimulationTick = 2;                  // a held button repeating itself
+            if (tx.trigger == kSimulationTick || !protect::guard(state, protect::Action::UseDoor, clicked) ||
+                !withinReach(state, tx.bx, tx.by, tx.bz) || !openables::use(state, tx.bx, tx.by, tx.bz))
+                refuse();
+            return;
+        }
+    }
+
     // Clicking a map chest opens it; sneaking with something in hand places a block instead.
     if (tx.actionType == 0 && !(state.isSneaking && held.count) && withinReach(state, tx.bx, tx.by, tx.bz) &&
         openImportedChest(sock, clientAddr, state, tx.bx, tx.by, tx.bz))
         return;
 
+    // Clicking a crafting table opens its 3x3 grid. It holds no items of its own, so lobby protection does not apply.
+    if (tx.actionType == 0 && !(state.isSneaking && held.count) && state.gameMode != gm::Spectator && crafting::enabled() &&
+        withinReach(state, tx.bx, tx.by, tx.bz) && crafting::isCraftingTableBlock(trueBlockAt(tx.bx, tx.by, tx.bz))) {
+        crafting::openTable(sock, clientAddr, state, tx.bx, tx.by, tx.bz);
+        return;
+    }
+
+    // Stonecutter, smithing table, anvil, enchanting table, grindstone, loom: no items of their own, so (like the crafting table) open for everybody.
+    if (tx.actionType == 0 && !(state.isSneaking && held.count) && state.gameMode != gm::Spectator && crafting::enabled() &&
+        withinReach(state, tx.bx, tx.by, tx.bz)) {
+        const string blk = trueBlockAt(tx.bx, tx.by, tx.bz);
+        const uint8_t station = crafting::stationForBlock(blk);
+        if (station) { crafting::openStation(sock, clientAddr, state, station, tx.bx, tx.by, tx.bz); return; }
+    }
+
+    // Clicking a furnace, blast furnace or smoker opens its screen (lobby visitors were already stopped above).
+    if (tx.actionType == 0 && !(state.isSneaking && held.count) && state.gameMode != gm::Spectator && withinReach(state, tx.bx, tx.by, tx.bz) &&
+        furnace::isFurnaceBlock(trueBlockAt(tx.bx, tx.by, tx.bz)) &&
+        furnace::open(sock, clientAddr, state, tx.bx, tx.by, tx.bz))
+        return;
+
+    // Clicking a brewing stand opens its screen (lobby visitors were already stopped above).
+    if (tx.actionType == 0 && !(state.isSneaking && held.count) && state.gameMode != gm::Spectator && withinReach(state, tx.bx, tx.by, tx.bz) &&
+        brewing::isStandBlock(trueBlockAt(tx.bx, tx.by, tx.bz)) && brewing::open(sock, clientAddr, state, tx.bx, tx.by, tx.bz))
+        return;
+
+    // Hoe, axe and shovel change the clicked block (till, strip, path): see Server/ToolUse.h.
+    if (tx.actionType == 0 && state.gameMode != gm::Spectator && tooluse::useOnBlock(state, tx)) return;
+
+    // Snowballs, eggs, pearls and bottles are thrown when a block is clicked too.
+    if (tx.actionType == 0 && projrules::throwableFor(held.name) && rangedUse::onUse(state)) return;
+
     // Server inventory is authoritative. Only creative may fall back to the client's claim: in survival a spam-clicking
     // client keeps sending "I hold gravel" after the server's stack is used up, which placed free blocks.
     string name = held.count ? held.name : (gm::isCreative(state.gameMode) ? itemNameForNetworkId(tx.heldId) : string());
 
-    const auto reject = [&]() { rejectPlacement(sock, clientAddr, state, tx, nx, ny, nz); };
+    const auto reject = [&]() {
+        rejectPlacement(sock, clientAddr, state, tx, nx, ny, nz);
+        // The client may have drawn a door's upper half too.
+        if (openables::kindOf(name) == openables::Kind::Door) sendUpdateBlockTo(state, nx, ny + 1, nz, trueBlockHashAt(nx, ny + 1, nz));
+    };
 
     if (name.empty()) {
         std::cout << "[PlaceDebug] dropped: no item in hand\n";
@@ -187,6 +257,12 @@ void handleItemUse(int sock, sockaddr_in clientAddr, ClientState& state, const I
 
     int32_t itemHash = held.count ? held.blockRuntimeId : 0;
     if (itemHash == 0) { const CreativeItemDef* d = creativeItemByName(name); if (d) itemHash = d->blockRuntimeId; }
+    // The brewing stand's item is not a block item (it has no block runtime id), so its block is named here.
+    const bool isStand = brewing::isStandBlock(name);
+    if (isStand) itemHash = brewing::blockHash(false, false, false);
+    // Door items have no block runtime id either; the block has the item's name.
+    const bool isDoor = openables::kindOf(name) == openables::Kind::Door;
+    if (isDoor) itemHash = openables::placedDoorHash(name, 0, false, false);
     if (itemHash == 0) {
         std::cout << "[Bedrock] " << name << " is not a placeable block item (no block runtime id)\n";
         return;
@@ -209,6 +285,14 @@ void handleItemUse(int sock, sockaddr_in clientAddr, ClientState& state, const I
         return;
     }
 
+    // Two-block-tall plants need room for the upper half too.
+    const bool plant = isDoublePlant(name), tall = plant || isDoor;
+    if (tall && (py + 1 > dimensionMaxY() || !blockIsReplaceable(trueBlockAt(px, py + 1, pz)))) {
+        std::cout << "[Bedrock] Rejected placement of " << name << " at (" << px << ", " << py << ", " << pz << ") -- no room for the upper half\n";
+        reject();
+        return;
+    }
+
     // Spam clicking: enough gravel / sand / ... is already falling to fill the column up to this cell.
     if (isGravityBlock(name) && !gravityHasRoom(px, py, pz)) { reject(); return; }
 
@@ -216,14 +300,34 @@ void handleItemUse(int sock, sockaddr_in clientAddr, ClientState& state, const I
     ctx.face = tx.face; ctx.cx = std::fmin(std::fmax(tx.clickX, 0.0f), 1.0f); ctx.cy = std::fmin(std::fmax(tx.clickY, 0.0f), 1.0f);
     ctx.cz = std::fmin(std::fmax(tx.clickZ, 0.0f), 1.0f);
     ctx.yaw = state.yaw; ctx.pitch = state.pitch;
-    const int32_t hash = orientedBlockHash(name, itemHash, ctx);
+    int32_t hash = 0, upperHash = 0;
+    if (isDoor) {
+        const int look = int(std::floor((std::fmod(std::fmod(ctx.yaw, 360.0f) + 360.0f, 360.0f) + 45.0f) / 90.0f)) & 3;
+        static const int ahead[4][2] = {{0, 1}, {-1, 0}, {0, -1}, {1, 0}};
+        const int *l = ahead[(look + 3) & 3], *r = ahead[(look + 1) & 3];
+        // Hinge on the right beside a door on the left (a double door), or when the right side has more wall.
+        const auto wall = [&](const int* side) {
+            int n = 0;
+            for (int up = 0; up < 2; up++) n += !blockIsPassable(trueBlockAt(px + side[0], py + up, pz + side[1]));
+            return n;
+        };
+        const bool doorLeft = openables::kindOf(trueBlockAt(px + l[0], py, pz + l[1])) == openables::Kind::Door;
+        const bool doorRight = openables::kindOf(trueBlockAt(px + r[0], py, pz + r[1])) == openables::Kind::Door;
+        const bool hingeRight = doorLeft || (!doorRight && wall(r) > wall(l));
+        hash = openables::placedDoorHash(name, look, hingeRight, false);
+        upperHash = openables::placedDoorHash(name, look, hingeRight, true);
+    } else if (plant) {
+        hash = doublePlantHash(name, false);
+        upperHash = doublePlantHash(name, true);
+    } else hash = isStand ? itemHash : orientedBlockHash(name, itemHash, ctx);
 
     // Do not wall the player into themselves (standing AABB 0.6 x 1.8, eye height 1.62).
     if (!blockIsPassable(name)) {
         const float fy = state.posY - 1.62f;
+        const int height = isDoor ? 2 : 1;
         const bool overlap = state.posX + 0.29f > px && state.posX - 0.29f < px + 1 &&
                              state.posZ + 0.29f > pz && state.posZ - 0.29f < pz + 1 &&
-                             fy + 1.79f > py && fy + 0.01f < py + 1;
+                             fy + 1.79f > py && fy + 0.01f < py + height;
         if (overlap && !gm::isCreative(state.gameMode)) { reject(); return; }
         if (overlap && gm::isCreative(state.gameMode) && py == (int32_t)floorf(fy)) { reject(); return; }
 
@@ -233,13 +337,27 @@ void handleItemUse(int sock, sockaddr_in clientAddr, ClientState& state, const I
             if (&o == &state || !o.spawned || o.gameMode == gm::Spectator) return;
             const float ofy = o.posY - 1.62f;
             if (o.posX + 0.29f > px && o.posX - 0.29f < px + 1 && o.posZ + 0.29f > pz && o.posZ - 0.29f < pz + 1 &&
-                ofy + 1.79f > py && ofy + 0.01f < py + 1) blocksOther = true;
+                ofy + 1.79f > py && ofy + 0.01f < py + height) blocksOther = true;
         });
         if (blocksOther) { std::cout << "[Bedrock] Rejected placement -- another player is standing there\n"; reject(); return; }
     }
 
+    // Replacing one half of tall grass (or a fern) must not leave its other half floating in the air.
+    const int32_t airHash = computeBlockHash("minecraft:air", {});
+    for (int32_t cy : {py, py + 1}) {
+        if (!tall && cy != py) break;
+        const int half = doublePlantHalf(px, cy, pz);
+        if (half == 0) continue;
+        const int32_t oy = half == 1 ? cy + 1 : cy - 1;
+        recordBlockEdit(px, oy, pz, "minecraft:air");
+        broadcastUpdateBlock(px, oy, pz, airHash);
+    }
     recordBlockEdit(px, py, pz, name, hash);
     broadcastUpdateBlock(px, py, pz, hash);
+    if (tall) {
+        recordBlockEdit(px, py + 1, pz, name, upperHash);
+        broadcastUpdateBlock(px, py + 1, pz, upperHash);
+    }
     Tag data;
     if (placedBlockData(name, px, py, pz, ctx.yaw, data)) {
         setBlockData(currentDimension(), data);

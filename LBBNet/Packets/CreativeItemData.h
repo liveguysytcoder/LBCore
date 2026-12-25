@@ -43,6 +43,7 @@ extern const size_t kStatelessBlockNameCount;
 // Items that carry user-data NBT (enchanted books, banners, fireworks...) are
 // left out of the menu unless LB_CREATIVE_NBT=1 is set in the environment,
 // because their NBT encoding has not been verified against a real client yet.
+// Enchanted books are the exception: they are listed unless LB_CREATIVE_NBT=0.
 bool creativeNbtEnabled();
 
 struct CreativeMenuEntry {

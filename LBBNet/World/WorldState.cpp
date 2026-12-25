@@ -1,3 +1,4 @@
+#include "Dimension.h"
 #include "WorldState.h"
 #include "BlockEntities.h"
 #include "MapReader.h"
@@ -185,7 +186,13 @@ bool applyPendingReset(const string& stateDir, const string& source) {
         fs::rename(stateDir + "/" + name, backup + "/" + name, ec);
         if (ec) { cout << "[World] ERROR: reset could not move " << name << ": " << ec.message() << "\n"; ok = false; }
     };
-    for (const char* name : {"block_edits.bin", "block_data.nbt", "entities.nbt", "liquid_layer1.bin", "liquid_ticks.nbt"}) stash(name);
+    for (const char* name : {"block_edits.bin", "block_data.nbt", "entities.nbt", "mobs.nbt", "liquid_layer1.bin", "liquid_ticks.nbt", "button_ticks.nbt", "maps"}) stash(name);
+    // Players keep their map items across a reset, so the id counter is carried over: ids are never reused.
+    if (fs::exists(backup + "/maps/next_id.txt", ec)) {
+        fs::create_directories(stateDir + "/maps", ec);
+        fs::copy_file(backup + "/maps/next_id.txt", stateDir + "/maps/next_id.txt", fs::copy_options::overwrite_existing, ec);
+        if (ec) cout << "[World] WARNING: could not keep the map id counter: " << ec.message() << "\n";
+    }
     for (int d = 1; d <= kMaxDimension; d++) stash("dimension_" + to_string(d));
     if (source.empty()) stash("db");                        // LBCore's own world: its chunk cache
     else { stash("base_map"); stash("base_map.mcworld"); }
@@ -225,6 +232,20 @@ void setBlockData(int dimension, const Tag& entity) {
     if (!positionOf(entity, x, y, z)) return;
     g_blockData[{dimension, x, z, y}] = entity;
     saveBlockData(dimension);
+}
+
+static bool g_dirtyDimension[kDimensionCount] = {};
+
+void setBlockDataDeferred(int dimension, const Tag& entity) {
+    int32_t x, y, z;
+    if (!positionOf(entity, x, y, z) || dimension < 0 || dimension >= kDimensionCount) return;
+    g_blockData[{dimension, x, z, y}] = entity;
+    g_dirtyDimension[dimension] = true;
+}
+
+void flushBlockData() {
+    for (int d = 0; d < kDimensionCount; d++)
+        if (g_dirtyDimension[d]) { g_dirtyDimension[d] = false; saveBlockData(d); }
 }
 
 void removeBlockData(int dimension, int32_t x, int32_t y, int32_t z) {

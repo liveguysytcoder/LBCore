@@ -1,4 +1,5 @@
 #include "BlockCollision.h"
+#include "Openables.h"
 #include "WorldEdits.h"
 #include "../Packets/BlockHash.h"
 #include "../Packets/BlockPlacement.h"   // blockIsReplaceable
@@ -49,6 +50,9 @@ float computeTop(const string& name, int32_t hash) {
         return 0.0f;
     }
     if (blockIsReplaceable(name) || noCollision(s)) return 0.0f;
+    const openables::Kind kind = openables::kindOf(name);
+    if (kind == openables::Kind::Door || kind == openables::Kind::Trapdoor || kind == openables::Kind::Gate)
+        return openables::collisionTop(name, hash);
 
     if (s == "carpet" || endsWith(s, "_carpet")) return 0.0625f;
 
@@ -74,7 +78,9 @@ float blockCollisionTop(const string& blockName, int32_t blockHash) {
 }
 
 float collisionTopAt(int32_t x, int32_t y, int32_t z) {
-    return blockCollisionTop(trueBlockAt(x, y, z), trueBlockHashAt(x, y, z));
+    const string name = trueBlockAt(x, y, z);
+    if (openables::kindOf(name) == openables::Kind::Door) return openables::doorTopAt(x, y, z);   // two halves
+    return blockCollisionTop(name, trueBlockHashAt(x, y, z));
 }
 
 bool pointInCollision(float x, float y, float z) {

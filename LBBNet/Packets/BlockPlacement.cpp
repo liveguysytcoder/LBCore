@@ -67,6 +67,11 @@ int cardToFacing(int c) { static const int m[4] = {3, 4, 2, 5}; return m[c]; }
 // kCard index -> stairs weirdo_direction (0 east,1 west,2 south,3 north)
 int cardToWeirdo(int c) { static const int m[4] = {2, 1, 3, 0}; return m[c]; }
 
+bool endsWith(const string& s, const char* suf) {
+    size_t l = strlen(suf);
+    return s.size() >= l && s.compare(s.size() - l, l, suf) == 0;
+}
+
 bool upperHalf(const PlaceContext& c) {
     if (c.face == 0) return true;
     if (c.face == 1) return false;
@@ -76,8 +81,19 @@ bool upperHalf(const PlaceContext& c) {
 
 int32_t orientedBlockHash(const string& name, int32_t itemHash, const PlaceContext& c) {
     if (itemHash == 0) return computeBlockHash(name, {});
-    Found& f = discover(name, itemHash);
     int look = lookCardinal(c.yaw);
+    const int face = c.face >= 0 && c.face <= 5 ? c.face : 1;
+    if (endsWith(name, "_button"))           // points away from the clicked face
+        return computeBlockHash(name, {{"button_pressed_bit", BlockStateValue::ofByte(0)},
+                                       {"facing_direction", BlockStateValue::ofInt(face)}});
+    if (name == "minecraft:lever") {
+        const string axis = look == 0 || look == 2 ? "north_south" : "east_west";
+        static const char* const wall[] = {"north", "south", "west", "east"};
+        const string way = face == 0 ? "down_" + axis : face == 1 ? "up_" + axis : string(wall[face - 2]);
+        return computeBlockHash(name, {{"lever_direction", BlockStateValue::ofString(way)},
+                                       {"open_bit", BlockStateValue::ofByte(0)}});
+    }
+    Found& f = discover(name, itemHash);
     switch (f.layout) {
         case L_AXIS: {
             int a = (c.face <= 1) ? 0 : (c.face <= 3 ? 2 : 1);   // y / z / x
@@ -145,10 +161,6 @@ bool blockIsPassable(const string& n) {
 // ---------------------------------------------------------------------------------------------------------------
 namespace {
 string bare(const string& n) { return n.rfind("minecraft:", 0) == 0 ? n.substr(10) : n; }
-bool endsWith(const string& s, const char* suf) {
-    size_t l = strlen(suf);
-    return s.size() >= l && s.compare(s.size() - l, l, suf) == 0;
-}
 bool inSet(const string& s, const char* const* list, size_t n) {
     for (size_t i = 0; i < n; i++) if (s == list[i]) return true;
     return false;
@@ -208,6 +220,7 @@ bool blockCanSurviveAt(const string& rawName, int32_t x, int32_t y, int32_t z, i
     const int f = (face >= 0 && face <= 5) ? face : 1;
     const string support = trueBlockAt(x + dx[f], y + dy[f], z + dz[f]);
 
+    if (endsWith(s, "_door"))             return solidSupport(below);
     if (isTorch(s))                       return f != 0 && solidSupport(support);
     if (s == "ladder")                    return f >= 2 && solidSupport(support);
     if (endsWith(s, "button") || s == "lever") return solidSupport(support);
@@ -249,4 +262,27 @@ bool blockCanSurviveAt(const string& rawName, int32_t x, int32_t y, int32_t z, i
         s == "unpowered_repeater" || s == "powered_repeater" || s == "unpowered_comparator" || s == "powered_comparator")
         return solidSupport(below);
     return true;
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Two-block-tall plants
+// ---------------------------------------------------------------------------------------------------------------
+bool isDoublePlant(const string& rawName) {
+    static const char* k[] = {"tall_grass", "large_fern", "lilac", "peony", "rose_bush", "sunflower", "pitcher_plant"};
+    const string s = bare(rawName);
+    return IN_SET(s, k);
+}
+
+int doublePlantHalf(int32_t x, int32_t y, int32_t z) {
+    const string n = trueBlockAt(x, y, z);
+    if (!isDoublePlant(n)) return 0;
+    if (trueBlockAt(x, y - 1, z) == n) return 2;
+    if (trueBlockAt(x, y + 1, z) == n) return 1;
+    return 0;
+}
+
+int32_t doublePlantHash(const string& rawName, bool upper) {
+    const string n = rawName.rfind("minecraft:", 0) == 0 ? rawName : "minecraft:" + rawName;
+    return computeBlockHash(n, {{"upper_block_bit", BlockStateValue::ofByte(upper ? 1 : 0)}});
 }

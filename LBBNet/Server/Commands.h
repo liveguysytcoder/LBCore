@@ -41,7 +41,7 @@ struct CmdSender {
 };
 
 // ---- command catalogue (shared with AvailableCommands) ----
-enum class ParamType { Int, Target, GameModeEnum, ItemEnum };
+enum class ParamType { Int, Target, GameModeEnum, ItemEnum, Text };
 struct CmdParam {
     const char* name;
     ParamType type;

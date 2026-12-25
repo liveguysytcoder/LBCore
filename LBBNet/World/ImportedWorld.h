@@ -22,6 +22,12 @@ void importedBlockAt(int32_t x, int32_t y, int32_t z, std::string& name, int32_t
 // False, and name/hash untouched, when the map has nothing there.
 bool importedExtraLayerAt(int32_t x, int32_t y, int32_t z, std::string& name, int32_t& hash);
 
+// The stored block without the neighbour fix-ups (fences, stairs, doors), so nothing around it is decoded. For maps.
+void importedRawBlockAt(int32_t x, int32_t y, int32_t z, std::string& name, int32_t& hash);
+// The decoded-section cache of one column: whether anything is in it, and dropping it (it is decoded again when needed).
+bool importedColumnCached(int32_t chunkX, int32_t chunkZ);
+void importedDropColumn(int32_t chunkX, int32_t chunkZ);
+
 // Highest sub-chunk index with data in this column, or -5 if the column is empty.
 int importedTopSubChunk(int32_t chunkX, int32_t chunkZ);
 
@@ -55,6 +61,9 @@ void importedSpawn(int32_t& x, int32_t& y, int32_t& z);
 // unreadable or has no usable SpawnX/SpawnZ. `hasY` is false when SpawnY is absent (the caller then
 // picks the surface); a SpawnY that is present but out of range is still reported as is.
 bool importedLevelSpawn(int32_t& x, int32_t& y, int32_t& z, bool& hasY);
+// A whole-number value from the map's level.dat ("dodaylightcycle", "Time", "currentTick" ...). False when no map is loaded,
+// level.dat does not have the key, or it is not stored as a number.
+bool importedLevelInt(const std::string& key, int64_t& out);
 
 // The loaded chunks (chunk coordinates) nearest to block column x,z, nearest first, at most `limit`.
 void importedNearestChunks(int32_t x, int32_t z, size_t limit, std::vector<std::pair<int32_t, int32_t>>& out);

@@ -1,4 +1,5 @@
 #include "WorldEdits.h"
+#include <vector>
 #include "Gravity.h"
 #include "Liquids.h"
 #include "ImportedWorld.h"
@@ -53,13 +54,24 @@ static void appendToLog(int32_t x, int32_t y, int32_t z, const BlockEdit& e) {
     if (f != g_batchLog) fclose(f);
 }
 
+static vector<BlockChangeHook> g_changeHooks;
+static int g_keepEntity = 0;
+void addBlockChangeHook(BlockChangeHook hook) { g_changeHooks.push_back(std::move(hook)); }
+KeepBlockEntity::KeepBlockEntity() { g_keepEntity++; }
+KeepBlockEntity::~KeepBlockEntity() { g_keepEntity--; }
+
 void recordBlockEdit(int32_t x, int32_t y, int32_t z, const string& blockName, int32_t hash) {
+    if (!g_changeHooks.empty() && g_keepEntity == 0) {
+        const string oldName = trueBlockAt(x, y, z);
+        if (oldName != blockName)
+            for (const BlockChangeHook& hook : g_changeHooks) hook(currentDimension(), x, y, z, oldName, blockName);
+    }
     liquid::beforeBlockEdit(x, y, z, blockName);   // water inside the old block, water around a new one
     BlockEdit e{blockName, hash};
     blockEdits()[{x, y, z}] = e;
     g_editedChunkSets[currentDimension()].insert({chunkCoord(x), chunkCoord(z)});
     appendToLog(x, y, z, e);
-    removeBlockData(currentDimension(), x, y, z);   // the old block's data goes with it
+    if (g_keepEntity == 0) removeBlockData(currentDimension(), x, y, z);   // the old block's data goes with it
     gravityNoteEdit(x, y, z);    // queue a sand/gravel/... support check for this cell (see Gravity.h)
     liquid::noteBlockEdit(x, y, z);   // liquids next to this cell may now flow or dry up (see Liquids.h)
 }

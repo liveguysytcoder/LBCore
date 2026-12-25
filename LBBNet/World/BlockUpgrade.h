@@ -20,3 +20,6 @@ BlockDesc upgradePaletteEntry(const Tag& entry);
 // Numeric id + data value (pre-1.2.13 chunks).
 BlockDesc upgradeLegacyBlock(int id, int meta);
 int32_t blockDescHash(const BlockDesc& b);
+// The reverse: the states of block `name` whose hash is `hash`, found by trying every combination the client knows.
+// False for an unknown block or a hash that no combination gives.
+bool decodeBlockHash(const std::string& name, int32_t hash, BlockDesc& out);

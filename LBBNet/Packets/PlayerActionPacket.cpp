@@ -1,3 +1,4 @@
+#include "../Server/Experience.h"
 #include "../World/ItemEntities.h"
 #include "PlayerActionPacket.h"
 #include "DataTypeHelper.h"
@@ -8,14 +9,19 @@
 #include "GameMode.h"
 #include "../World/WorldEdits.h"
 #include "../World/Gravity.h"
+#include "../World/Openables.h"
 #include "BlockDrops.h"
+#include "BlockPlacement.h"
 #include "BlockBreakEffects.h"
 #include "BlockSounds.h"
 #include "Multiplayer.h"
 #include "PlayerInventory.h"
 #include "../Server/Protection.h"
 #include "../Server/Survival.h"
+#include "../Server/ToolRules.h"
+#include "../Server/ToolUse.h"
 #include "RespawnPacket.h"
+#include <climits>
 #include <iostream>
 
 using namespace std;
@@ -71,11 +77,20 @@ void breakBlockAt(ClientState& breaker, int32_t x, int32_t y, int32_t z) {
     const string name = trueBlockAt(x, y, z);
     if (name == "minecraft:air") return;                   // already gone (client sends several notifications)
     const int32_t hash = trueBlockHashAt(x, y, z);         // read BEFORE the edit: the drop depends on the variant
+    // A door or a two-block-tall plant is one thing: breaking either half takes the other with it (and drops once).
+    const int half = doublePlantHalf(x, y, z);
+    int32_t partnerY = half == 1 ? y + 1 : half == 2 ? y - 1 : INT32_MIN;
+    int32_t doorY;
+    if (openables::otherHalf(x, y, z, doorY)) partnerY = doorY;
 
     survival::onBlockBreak(breaker);
     recordBlockEdit(x, y, z, "minecraft:air");
     int32_t airHash = computeBlockHash("minecraft:air", {});
     broadcastUpdateBlock(x, y, z, airHash);
+    if (partnerY != INT32_MIN) {
+        recordBlockEdit(x, partnerY, z, "minecraft:air");
+        broadcastUpdateBlock(x, partnerY, z, airHash);
+    }
     // The client does not predict break particles/sound -- the server must send them. LevelEvent 2001 covers both.
     blockBreakStopEffects(x, y, z);
     blockBreakDestroyEffects(x, y, z, hash);
@@ -85,8 +100,9 @@ void breakBlockAt(ClientState& breaker, int32_t x, int32_t y, int32_t z) {
 
     // Survival: the drops appear as item entities on the ground. Creative players get no drops.
     if (!gm::isCreative(breaker.gameMode)) {
+        const ClientState::ItemStackSlot held = breaker.mainInventory[breaker.selectedHotbarSlot < 9 ? breaker.selectedHotbarSlot : 0];
         vector<BlockDrop> drops;
-        blockDrops(name, hash, drops);
+        blockDrops(name, hash, drops, &held);
         for (const BlockDrop& d : drops) {
             ResolvedItem item;
             if (!resolveItemName(d.item, 0, item)) continue;
@@ -95,6 +111,11 @@ void breakBlockAt(ClientState& breaker, int32_t x, int32_t y, int32_t z) {
             stack.nbt = item.nbt; stack.count = (uint16_t)d.count;
             spawnBlockDrop(stack, x, y, z);
         }
+        // Ores, spawners and sculk also give XP orbs -- but only where the break really gave something (an ore that needs a
+        // better tool gives neither items nor XP), spawners excepted: they drop nothing and always give XP.
+        if (!drops.empty() || name == "minecraft:mob_spawner" || name == "minecraft:monster_spawner")
+            experience::onBlockBroken(name, breaker.dimension, x, y, z);
+        if (held.count) tooluse::wearHeld(breaker, toolrules::breakWear(held.name, toolrules::blockInfo(name).hardness));
     }
 }
 

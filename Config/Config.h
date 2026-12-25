@@ -66,6 +66,16 @@ struct ServerConfig {
     // Lobby protection: players who are not operators cannot break or place blocks, use containers
     // or change/damage decorations. Operators are never restricted. See LBBNet/Server/Protection.h.
     bool lobbyProtection = true;
+    int weatherCycle = -1;         // -1 follow the map's doweathercycle (default on), 0 off, 1 on
+    int daylightCycle = -1;        // -1 follow the map's gamerule (vanilla default: on), 0 off, 1 on
+    bool crafting = true;          // crafting=false: no recipes are sent and no craft is accepted
+
+    // ---- access ----
+    // white-list=true: only players on whitelist.json (and operators) can join. See LBBNet/Server/Access.h.
+    bool whitelist = false;
+    // Chat message every player gets when joining. {player} {online} {max} are filled in, "\n" starts a new
+    // line, empty switches the message off.
+    std::string serverMessage = "Welcome to the server, {player}! Players online: {online}/{max}";
 
     // Survival rules. damage=false: nobody takes damage or loses hunger (lobbies); pvp=false: players cannot
     // hurt each other. /kill still works. keep-inventory: a player who dies keeps the inventory.
@@ -79,9 +89,39 @@ struct ServerConfig {
     // Most flow updates per game tick; the rest wait for the next tick. Lower it if the phone lags.
     int liquidUpdatesPerTick = 32;
 
+    // Server mobs (World/Mobs.h). max-mobs: most mobs that can exist in all dimensions together (0 = none can be
+    // spawned). mob-updates-per-tick: most mob show/hide packets sent per tick, over all players.
+    int maxMobs = 50;
+    int mobUpdatesPerTick = 20;
+    // mob-wander=false: mobs do not wander (they still flee when hurt, fall and float). mob-physics-per-tick: most mobs moved in one
+    // game tick; with more mobs than this they take turns, so they move more slowly.
+    bool mobWander = true;
+    int mobPhysicsPerTick = 50;
+    // Paths (World/MobPath.h): searches per game tick over all mobs (0 = no pathfinding), most places one search
+    // examines, longest path in blocks, and whether a mob on a path goes through doors that open by hand.
+    int mobPathSearchesPerTick = 1;
+    int mobPathMaxNodes = 400;
+    int mobPathMaxLength = 48;
+    bool mobOpenDoors = true;
+    // Natural spawning and despawning of farm animals near players. naturalMobCap counts only natural mobs.
+    bool naturalSpawning = true;
+    int naturalMobCap = 16;
+    int mobDespawnDistance = 96;
+    // Whether non-operators can hurt mobs: -1 follow lobbyProtection, 0 no, 1 yes.
+    int visitorsCanHurtMobs = -1;
+    // -1 follow the map's level.dat (normal when it has none), 0 peaceful, 1 easy, 2 normal, 3 hard.
+    int difficulty = -1;
+    // The first time a map is served, its own mobs of supported types are copied into the server's mob save.
+    bool importMapMobs = true;
+
     // Registers the built-in commands (/help /list /pos /version) in
     // AvailableCommands. Set to false to send the original empty command list.
     bool enableCommands = true;
+
+    // Console output. true: every line is shown on the console (what the server always did).
+    // false: quiet console, only joins, leaves, chat and console commands. The log file lbcore.log.txt keeps
+    // everything either way. Switch at runtime by typing  debug on  /  debug off  into the console.
+    bool debugLogs = true;
 };
 
 // Reads key=value pairs from a properties file (default:

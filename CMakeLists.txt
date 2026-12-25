@@ -305,6 +305,9 @@ if(LBCORE_BUILD_TESTS)
         LBBNet/Packets/CreativeItemData.cpp
         LBBNet/Packets/ItemLookup.cpp
         LBBNet/Packets/ItemLookupData.cpp
+        LBBNet/Server/ItemRules.cpp
+        LBBNet/Server/ToolRules.cpp
+        LBBNet/World/NbtTree.cpp
     )
     target_include_directories(test_itemstack PRIVATE tools)
     lbcore_enable_warnings(test_itemstack)
@@ -408,6 +411,7 @@ if(LBCORE_BUILD_TESTS)
     # World blocks: dropped-item collision, falling blocks, break and place, on LBCore's own terrain plus edits. Run it
     # by hand with a map as the argument (test_world_blocks <map.mcworld|folder>) to run the same checks on that map.
     set(LBCORE_WORLD_TEST_SOURCES
+        LBBNet/World/Openables.cpp
         LBBNet/World/BlockCollision.cpp
         LBBNet/World/WorldEdits.cpp
         LBBNet/World/WorldState.cpp
@@ -444,6 +448,33 @@ if(LBCORE_BUILD_TESTS)
         LBBNet/Server/Protection.cpp
         LBBNet/Server/ProtectionNotice.cpp
         LBBNet/Server/Survival.cpp
+        LBBNet/Server/Smelting.cpp
+        LBBNet/Server/Furnace.cpp
+        LBBNet/Server/FurnaceUI.cpp
+        LBBNet/Server/Potions.cpp
+        LBBNet/Server/Brewing.cpp
+        LBBNet/Server/BrewingUI.cpp
+        LBBNet/Server/MapData.cpp
+        LBBNet/Server/MapNet.cpp
+        LBBNet/Server/Crafting.cpp
+        LBBNet/Server/RecipeData.cpp
+        LBBNet/Server/ItemRules.cpp
+        LBBNet/Server/ToolRules.cpp
+        LBBNet/Server/ToolUse.cpp
+        LBBNet/Server/Effects.cpp
+        LBBNet/World/Mobs.cpp
+        LBBNet/Server/Workbench.cpp
+        LBBNet/Server/Workstations.cpp
+        LBBNet/Server/Experience.cpp
+        LBBNet/World/ExperienceOrbs.cpp
+        LBBNet/Server/ProjectileRules.cpp
+        LBBNet/Server/RangedUse.cpp
+        LBBNet/World/Projectiles.cpp
+        LBBNet/Server/Tick.cpp
+        LBBNet/Server/Weather.cpp
+        LBBNet/Packets/LevelEventPacket.cpp
+        LBBNet/Packets/SetTimePacket.cpp
+        LBBNet/Packets/GameRulesChangedPacket.cpp
         LBBNet/Packets/UpdateAttributesPacket.cpp
         LBBNet/Packets/SetEntityDataPacket.cpp
     )
@@ -453,6 +484,22 @@ if(LBCORE_BUILD_TESTS)
     lbcore_windows_settings(test_world_blocks)
     add_test(NAME world_blocks COMMAND test_world_blocks)
     set_tests_properties(world_blocks PROPERTIES PASS_REGULAR_EXPRESSION "world block tests passed")
+
+    # Anvil, grindstone, loom, enchanting table: item rules, workstation rules, and the screens with whole requests.
+    add_executable(test_workstations tools/test_workstations.cpp Config/Config.cpp LBBNet/Packets/ItemStackRequestPacket.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_workstations PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_workstations)
+    lbcore_windows_settings(test_workstations)
+    add_test(NAME workstations COMMAND test_workstations)
+    set_tests_properties(workstations PROPERTIES PASS_REGULAR_EXPRESSION "workstation tests passed")
+
+    # Cartography table and maps: recipes, storage, rendering, packets, using an empty map.
+    add_executable(test_cartography tools/test_cartography.cpp Config/Config.cpp LBBNet/Packets/ItemStackRequestPacket.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_cartography PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_cartography)
+    lbcore_windows_settings(test_cartography)
+    add_test(NAME cartography COMMAND test_cartography)
+    set_tests_properties(cartography PROPERTIES PASS_REGULAR_EXPRESSION "cartography tests passed")
 
     # Nether: generated terrain, separate dimensions, lava speed, no water, arrival point, saving.
     add_executable(test_nether tools/test_nether.cpp LBBNet/World/DimensionArrival.cpp LBBNet/World/SpawnPoint.cpp LBBNet/World/LevelDat.cpp LBBNet/World/NbtClassic.cpp ${LBCORE_WORLD_TEST_SOURCES})
@@ -477,6 +524,90 @@ if(LBCORE_BUILD_TESTS)
     lbcore_windows_settings(test_survival)
     add_test(NAME survival COMMAND test_survival)
     set_tests_properties(survival PROPERTIES PASS_REGULAR_EXPRESSION "survival tests passed")
+
+    # Weather: the cycle, /weather and /gamerule, saving, what each client is sent, lightning.
+    add_executable(test_weather tools/test_weather.cpp Config/Config.cpp LBBNet/Packets/SetTimePacket.cpp LBBNet/Packets/GameRulesChangedPacket.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_weather PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_weather)
+    lbcore_windows_settings(test_weather)
+    add_test(NAME weather COMMAND test_weather)
+    set_tests_properties(weather PROPERTIES PASS_REGULAR_EXPRESSION "weather tests passed")
+
+    # Whitelist, bans, player limit, server message, console limits, their config keys.
+    # Crafting: recipe table, matching, taking items, results, anti-duplication, whole requests.
+    # Tick system: pacing, catch-up, freeze / step / rate, statistics, game time and the day, saving, tick-based item life.
+    add_executable(test_tick tools/test_tick.cpp Config/Config.cpp LBBNet/Server/Tick.cpp LBBNet/Packets/SetTimePacket.cpp LBBNet/Packets/GameRulesChangedPacket.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_tick PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_tick)
+    lbcore_windows_settings(test_tick)
+    add_test(NAME tick COMMAND test_tick)
+    set_tests_properties(tick PROPERTIES PASS_REGULAR_EXPRESSION "tick tests passed")
+
+    # Tools and melee: mining data, drops, durability, enchantments, combat, tilling / stripping / paths, saving.
+    add_executable(test_tools tools/test_tools.cpp Config/Config.cpp LBBNet/Server/PlayerData.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_tools PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_tools)
+    lbcore_windows_settings(test_tools)
+    add_test(NAME tools COMMAND test_tools)
+    set_tests_properties(tools PROPERTIES PASS_REGULAR_EXPRESSION "tool tests passed")
+
+    # Status effects, potions, tipped arrows, enchantments and the enchanted books in the creative menu.
+    add_executable(test_effects tools/test_effects.cpp Config/Config.cpp LBBNet/Server/PlayerData.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_effects PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_effects)
+    lbcore_windows_settings(test_effects)
+    add_test(NAME effects COMMAND test_effects)
+    set_tests_properties(effects PROPERTIES PASS_REGULAR_EXPRESSION "effect tests passed")
+
+    # Experience: level maths, sources, orbs, death, saving.
+    add_executable(test_experience tools/test_experience.cpp Config/Config.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_experience PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_experience)
+    lbcore_windows_settings(test_experience)
+    add_test(NAME experience COMMAND test_experience)
+    set_tests_properties(experience PROPERTIES PASS_REGULAR_EXPRESSION "experience tests passed")
+
+    add_executable(test_projectiles tools/test_projectiles.cpp Config/Config.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_projectiles PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_projectiles)
+    lbcore_windows_settings(test_projectiles)
+    add_test(NAME projectiles COMMAND test_projectiles)
+    set_tests_properties(projectiles PROPERTIES PASS_REGULAR_EXPRESSION "projectile tests passed")
+
+    add_executable(test_crafting tools/test_crafting.cpp Config/Config.cpp LBBNet/Packets/ItemStackRequestPacket.cpp LBBNet/Packets/CraftingDataPacket.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_crafting PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_crafting)
+    lbcore_windows_settings(test_crafting)
+    add_test(NAME crafting COMMAND test_crafting)
+    set_tests_properties(crafting PROPERTIES PASS_REGULAR_EXPRESSION "crafting tests passed")
+
+    add_executable(test_access tools/test_access.cpp LBBNet/Server/Access.cpp LBBNet/Server/Console.cpp Config/Config.cpp)
+    lbcore_enable_warnings(test_access)
+    lbcore_windows_settings(test_access)
+    add_test(NAME access COMMAND test_access)
+    set_tests_properties(access PROPERTIES PASS_REGULAR_EXPRESSION "access tests passed")
+
+    # Console log switch: the file keeps every line, the console shows everything or only joins/leaves/chat/commands.
+    add_executable(test_logger tools/test_logger.cpp Logging/Logger.cpp)
+    lbcore_enable_warnings(test_logger)
+    lbcore_windows_settings(test_logger)
+    add_test(NAME logger COMMAND test_logger)
+    set_tests_properties(logger PROPERTIES PASS_REGULAR_EXPRESSION "logger tests passed")
+
+    # Furnaces: smelting and fuel data, the vanilla tick, saving, breaking, the screen's item rules.
+    add_executable(test_furnace tools/test_furnace.cpp Config/Config.cpp LBBNet/Packets/ItemStackRequestPacket.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_furnace PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_furnace)
+    lbcore_windows_settings(test_furnace)
+    add_test(NAME furnace COMMAND test_furnace)
+
+    # Brewing stands: recipes, ticking, saving, breaking, the screen's item rules, the potion mixes in CraftingData.
+    add_executable(test_brewing tools/test_brewing.cpp Config/Config.cpp LBBNet/Packets/ItemStackRequestPacket.cpp LBBNet/Packets/CraftingDataPacket.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_brewing PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_brewing)
+    lbcore_windows_settings(test_brewing)
+    add_test(NAME brewing COMMAND test_brewing)
+    set_tests_properties(furnace PROPERTIES PASS_REGULAR_EXPRESSION "furnace tests passed")
 
     # Vanilla water and lava: flow, falling, drying up, infinite water, obsidian/cobblestone/stone, washing away,
     # waterlogging, buckets. Pass a map as the argument to also check that its liquids stay still.
@@ -512,4 +643,79 @@ if(LBCORE_BUILD_TESTS)
     lbcore_windows_settings(test_map_entities)
     add_test(NAME map_entities COMMAND test_map_entities)
     set_tests_properties(map_entities PROPERTIES PASS_REGULAR_EXPRESSION "map entity tests passed")
+
+    # Server mobs: list, limit, per-dimension and per-player visibility, update budget, footing, packet bytes.
+    add_executable(test_mobs
+        tools/test_mobs.cpp
+        LBBNet/World/Mobs.cpp
+        LBBNet/Packets/DataTypeHelper.cpp
+    )
+    lbcore_enable_warnings(test_mobs)
+    lbcore_windows_settings(test_mobs)
+    add_test(NAME mobs COMMAND test_mobs)
+    set_tests_properties(mobs PROPERTIES PASS_REGULAR_EXPRESSION "mob tests passed")
+
+    # Mob movement on the server's own blocks: gravity, steps, walls, ledges, water, lava, round robin.
+    add_executable(test_mob_physics
+        tools/test_mob_physics.cpp
+        LBBNet/World/Mobs.cpp
+        LBBNet/World/MobPhysics.cpp
+        LBBNet/World/MobPath.cpp
+        LBBNet/World/MobRules.cpp
+        LBBNet/World/MobsWorld.cpp
+        ${LBCORE_WORLD_TEST_SOURCES}
+    )
+    target_link_libraries(test_mob_physics PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_mob_physics)
+    lbcore_windows_settings(test_mob_physics)
+    add_test(NAME mob_physics COMMAND test_mob_physics)
+    set_tests_properties(mob_physics PROPERTIES PASS_REGULAR_EXPRESSION "mob physics tests passed")
+
+    # Mob paths, drops, natural spawning, visitor rule and the server's mob tick.
+    add_executable(test_mob_ai
+        tools/test_mob_ai.cpp
+        LBBNet/World/Mobs.cpp
+        LBBNet/World/MobPhysics.cpp
+        LBBNet/World/MobPath.cpp
+        LBBNet/World/MobRules.cpp
+        LBBNet/World/MobsWorld.cpp
+        LBBNet/World/MobsNet.cpp
+        LBBNet/World/MobCombat.cpp
+        LBBNet/World/MobExplosion.cpp
+        LBBNet/World/MobSave.cpp
+        ${LBCORE_WORLD_TEST_SOURCES}
+    )
+    target_link_libraries(test_mob_ai PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_mob_ai)
+    lbcore_windows_settings(test_mob_ai)
+    add_test(NAME mob_ai COMMAND test_mob_ai)
+    set_tests_properties(mob_ai PROPERTIES PASS_REGULAR_EXPRESSION "mob ai tests passed")
+
+    # Hostile mobs, explosions against lobby protection, mob saving and the map's own mobs.
+    add_executable(test_mob_hostile
+        tools/test_mob_hostile.cpp
+        LBBNet/World/Mobs.cpp
+        LBBNet/World/MobPhysics.cpp
+        LBBNet/World/MobPath.cpp
+        LBBNet/World/MobRules.cpp
+        LBBNet/World/MobsWorld.cpp
+        LBBNet/World/MobsNet.cpp
+        LBBNet/World/MobCombat.cpp
+        LBBNet/World/MobExplosion.cpp
+        LBBNet/World/MobSave.cpp
+        ${LBCORE_WORLD_TEST_SOURCES}
+    )
+    target_link_libraries(test_mob_hostile PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_mob_hostile)
+    lbcore_windows_settings(test_mob_hostile)
+    add_test(NAME mob_hostile COMMAND test_mob_hostile)
+    set_tests_properties(mob_hostile PROPERTIES PASS_REGULAR_EXPRESSION "hostile mob tests passed")
+
+    # Doors, trapdoors, gates, levers and buttons: clicks, protection, timers, collision, saving.
+    add_executable(test_openables tools/test_openables.cpp Config/Config.cpp ${LBCORE_WORLD_TEST_SOURCES})
+    target_link_libraries(test_openables PRIVATE ZLIB::ZLIB Threads::Threads)
+    lbcore_enable_warnings(test_openables)
+    lbcore_windows_settings(test_openables)
+    add_test(NAME openables COMMAND test_openables)
+    set_tests_properties(openables PROPERTIES PASS_REGULAR_EXPRESSION "openable tests passed")
 endif()

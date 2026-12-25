@@ -1,3 +1,4 @@
+#include "../Server/AccessNet.h"
 #include "LoginPacket.h"
 #include "DataTypeHelper.h"
 #include "Base64Url.h"
@@ -372,6 +373,7 @@ void handleLogin(int sock, sockaddr_in clientAddr, ClientState& state,
     // spawn sequence are already theirs.
     if (!state.playerDataLoaded) {
         perm::applyOnLogin(state);
+        if (identity.valid && !admitPlayer(sock, clientAddr, state)) return;   // banned / not whitelisted / server full
         loadPlayerData(state);
     }
 

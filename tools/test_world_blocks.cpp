@@ -16,6 +16,7 @@
 #include "../LBBNet/Packets/DataTypeHelper.h"
 #include "../LBBNet/Packets/GameMode.h"
 #include "../LBBNet/Packets/ItemUse.h"
+#include "../LBBNet/Packets/CreativeItemData.h"
 #include "../LBBNet/Packets/PlayerInventory.h"
 #include "../Config/Config.h"
 #include "../LBNet/Server/Clients.h"
@@ -178,6 +179,8 @@ static void testBreakAndPlace() {
     // survival: breaking an edited stone removes it and its drop is picked up
     recordBlockEdit(52, 4, 50, "minecraft:stone");
     p.gameMode = gm::Survival;
+    p.mainInventory[0] = makeStack("minecraft:wooden_pickaxe", 1);        // stone needs a pickaxe
+    p.selectedHotbarSlot = 0;
     applyBlockAction(p, 0, 52, 4, 50, 1);
     applyBlockAction(p, 2, 52, 4, 50, 1);
     CHECK(trueBlockAt(52, 4, 50) == "minecraft:air");
@@ -223,6 +226,58 @@ static void testBreakAndPlace() {
     run(2500);
     CHECK(trueBlockAt(62, 5, 60) == "minecraft:air");
     CHECK(trueBlockAt(62, 4, 60) == "minecraft:gravel");
+    g_clients.pop_back();
+}
+
+// Two-block-tall plants: placing creates both halves, breaking either half removes both and drops one item.
+static void testDoublePlants() {
+    ClientState p; p.spawned = true; p.receivedAuthInput = true; p.entityId = 4; p.displayName = "T";
+    p.posX = 71.2f; p.posY = 4 + 1.62f; p.posZ = 70.5f;
+    for (int cx = 0; cx < 8; cx++) for (int cz = 0; cz < 8; cz++) p.sentChunks.insert({cx, cz});
+    g_clients.push_back(&p);
+    recordBlockEdit(70, 3, 70, "minecraft:grass_block");
+
+    // the creative-menu item carries the hash of the LOWER half
+    const CreativeItemDef* def = creativeItemByName("minecraft:peony");
+    CHECK(def && def->blockRuntimeId == doublePlantHash("minecraft:peony", false));
+    CHECK(doublePlantHash("minecraft:peony", false) != doublePlantHash("minecraft:peony", true));
+
+    p.gameMode = gm::Survival;
+    p.mainInventory[0] = makeStack("minecraft:peony", 2);
+    p.mainInventory[0].blockRuntimeId = doublePlantHash("minecraft:peony", false);
+    p.selectedHotbarSlot = 0;
+    ItemUseTx tx; tx.actionType = 0; tx.bx = 70; tx.by = 3; tx.bz = 70; tx.face = 1; tx.hotbarSlot = 0;
+    tx.clickX = 0.5f; tx.clickY = 1.0f; tx.clickZ = 0.5f;
+    handleItemUse(0, sockaddr_in{}, p, tx);
+    CHECK(trueBlockAt(70, 4, 70) == "minecraft:peony" && trueBlockAt(70, 5, 70) == "minecraft:peony");
+    CHECK(trueBlockHashAt(70, 4, 70) == doublePlantHash("minecraft:peony", false));
+    CHECK(trueBlockHashAt(70, 5, 70) == doublePlantHash("minecraft:peony", true));
+    CHECK(doublePlantHalf(70, 4, 70) == 1 && doublePlantHalf(70, 5, 70) == 2);
+    CHECK(p.mainInventory[0].count == 1);
+
+    // no room for the upper half: refused, nothing placed
+    recordBlockEdit(72, 3, 70, "minecraft:grass_block");
+    recordBlockEdit(72, 5, 70, "minecraft:stone");
+    ItemUseTx tx2 = tx; tx2.bx = 72;
+    handleItemUse(0, sockaddr_in{}, p, tx2);
+    CHECK(trueBlockAt(72, 4, 70) == "minecraft:air");
+    CHECK(p.mainInventory[0].count == 1);
+
+    // breaking the UPPER half (creative) removes both
+    p.gameMode = gm::Creative;
+    applyBlockAction(p, 0, 70, 5, 70, 1);
+    CHECK(trueBlockAt(70, 4, 70) == "minecraft:air" && trueBlockAt(70, 5, 70) == "minecraft:air");
+
+    // breaking the LOWER half (survival) removes both and gives exactly one item
+    handleItemUse(0, sockaddr_in{}, p, tx);
+    CHECK(trueBlockAt(70, 5, 70) == "minecraft:peony");
+    p.mainInventory[0] = ClientState::ItemStackSlot();
+    p.gameMode = gm::Survival;
+    applyBlockAction(p, 0, 70, 4, 70, 1);
+    applyBlockAction(p, 2, 70, 4, 70, 1);
+    CHECK(trueBlockAt(70, 4, 70) == "minecraft:air" && trueBlockAt(70, 5, 70) == "minecraft:air");
+    run(2500);
+    CHECK(countOf(p, "minecraft:peony") == 1);
     g_clients.pop_back();
 }
 
@@ -325,6 +380,7 @@ int main(int argc, char** argv) {
     testShapeTable();
     testItemsOnShapes();
     testBreakAndPlace();
+    testDoublePlants();
     testEntitiesSurviveRestart();
     if (argc > 1) testOnMap(argv[1]);
     if (failures) { printf("%d world block test(s) FAILED\n", failures); return 1; }

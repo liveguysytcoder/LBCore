@@ -22,7 +22,7 @@
 
 namespace survival {
 
-enum class Cause { Fall, Drowning, Lava, Fire, OnFire, Void, Suffocation, Starvation, Kill, Attack };
+enum class Cause { Fall, Drowning, Lava, Fire, OnFire, Void, Suffocation, Starvation, Kill, Attack, Arrow, Trident, MobAttack, Explosion, Magic, Wither, Thorns };
 
 bool damageEnabled();   // damage= in server.properties
 bool pvpEnabled();      // pvp= (needs damage)
@@ -44,8 +44,16 @@ bool foodValue(const std::string& itemName, Food& out);
 // Applies damage with armor, invulnerability frames and all. Returns what was taken off (0 if nothing).
 // Kill and Void are not stopped by invulnerability frames or the spawn grace period.
 float hurt(ClientState& victim, Cause cause, float amount, ClientState* attacker = nullptr);
+// Damage done by a mob (melee, its arrow, its explosion): the death message names that mob type.
+float hurtByMob(ClientState& victim, Cause cause, float amount, const std::string& mobType);
+// 0 peaceful, 1 easy, 2 normal, 3 hard: difficulty= in server.properties, else the map's level.dat, else normal.
+int difficulty();
 void kill(ClientState& victim, ClientState* by = nullptr);   // /kill: works in any game mode
 void heal(ClientState& s, float amount);
+// Pushes the victim along (dirX, dirZ) and up by 0.4; netherite armor resists. Used by melee and projectiles.
+void knockBackAlong(ClientState& victim, float dirX, float dirZ, float horizontalStrength);
+void ignite(ClientState& s, int ticks);             // sets the player alight if it can take damage
+void hurtAnimation(ClientState& s);                 // the hurt flash, without any damage
 void fullHeal(ClientState& s);
 
 void tick();       // real time -> game ticks
@@ -58,6 +66,7 @@ void onBlockBreak(ClientState& s);
 void setGliding(ClientState& s, bool gliding);
 void onTeleport(ClientState& s);                   // dimension change / respawn: forget the fall, short grace
 bool handleAttack(ClientState& attacker, uint64_t targetEntityId);   // true if the target was a player
+bool isWet(const ClientState& s);                  // in water, or in the rain
 bool handleConsume(ClientState& s);                // the player finished eating the item in hand
 void revive(ClientState& s);                       // the death screen was answered: alive again at full health
 void sendVitals(ClientState& s, bool force = false);   // health and hunger to the player, if they changed

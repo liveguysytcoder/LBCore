@@ -1,3 +1,5 @@
+#include "../World/ExperienceOrbs.h"
+#include "../World/Projectiles.h"
 #include "../Server/Survival.h"
 #include "DimensionChange.h"
 #include "DataTypeHelper.h"
@@ -11,6 +13,7 @@
 #include "RespawnPacket.h"
 #include "UpdateAttributesPacket.h"
 #include "../World/MapEntities.h"
+#include "../World/Mobs.h"
 #include "../World/SpawnPoint.h"
 #include "../../LBNet/Server/Server.h"
 #include <iostream>
@@ -36,8 +39,12 @@ bool changeDimension(ClientState& s, int dimension, float x, float feetY, float 
     s.dimensionPending = true;
     s.dimensionPendingInputs = 0;
     forgetItemViewer(s.entityId);
+    orbs::forgetViewer(s.entityId);
+    projectiles::forgetViewer(s.entityId);
+    s.effectsSynced = false;
     survival::onTeleport(s);
     forgetMapEntityViewer(s.entityId);
+    mobs::forgetViewer(s.entityId);
 
     vector<uint8_t> p;
     writeVarInt(p, 61);                 // ChangeDimension

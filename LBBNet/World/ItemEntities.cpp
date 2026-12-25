@@ -21,7 +21,7 @@ using namespace std;
 
 namespace {
 using Clock = chrono::steady_clock;
-constexpr auto kLifetime = chrono::minutes(5);
+constexpr int64_t kLifetimeTicks = 6000;          // 5 minutes
 constexpr size_t kMaxItems = 2000;          // safety cap: the oldest item goes first
 constexpr float kEyeHeight = 1.62f;
 
@@ -31,12 +31,11 @@ struct Item {
     ClientState::ItemStackSlot stack;
     float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0;
     bool onGround = false;
-    Clock::time_point born, pickableAt;
+    int64_t born = 0, pickableAt = 0;            // game ticks (the tick system, Tick.h)
     set<int64_t> viewers;                   // entity ids of the players whose client has this item
 };
 vector<Item> g_items;
 int64_t g_nextId = 1000000;                 // falling blocks use 100000+
-Clock::time_point g_lastTick = Clock::now();
 uint32_t g_tick = 0;
 uint64_t g_revision = 0;
 
@@ -151,8 +150,8 @@ void physics(Item& it) {
 }
 
 // Returns true when the item is gone (fully picked up).
-bool tryPickup(Item& it, Clock::time_point now) {
-    if (now < it.pickableAt) return false;
+bool tryPickup(Item& it) {
+    if (int64_t(g_tick) < it.pickableAt) return false;
     ClientState* taker = nullptr;
     int taken = 0;
     forEachClient([&](ClientState& c) {
@@ -234,8 +233,8 @@ void spawnDroppedItem(const ClientState::ItemStackSlot& stack, float x, float y,
     it.stack = stack;
     it.stack.stackNetworkId = 0;
     it.x = x; it.y = y; it.z = z; it.vx = vx; it.vy = vy; it.vz = vz;
-    it.born = Clock::now();
-    it.pickableAt = it.born + chrono::milliseconds(pickupDelayMs);
+    it.born = int64_t(g_tick);
+    it.pickableAt = it.born + (int64_t(pickupDelayMs) + 49) / 50;
     updateViewers(it);
     g_items.push_back(it);
     g_revision++;
@@ -252,33 +251,26 @@ void throwDroppedItem(const ClientState& from, const ClientState::ItemStackSlot&
                      -sinf(yaw) * cosf(pitch) * 0.3f, -sinf(pitch) * 0.3f + 0.1f, cosf(yaw) * cosf(pitch) * 0.3f, 2000);
 }
 
+// ONE game tick of every dropped item (the tick system calls this 20 times a second).
 void tickItemEntities() {
-    const auto now = Clock::now();
-    if (g_items.empty()) { g_lastTick = now; return; }
-    const chrono::milliseconds step(50);
-    int steps = 0;
-    while (now - g_lastTick >= step && steps < 4) {
-        g_lastTick += step;
-        steps++;
-        g_tick++;
-        for (size_t i = 0; i < g_items.size();) {
-            Item& it = g_items[i];
-            DimensionScope scope(it.dim);
-            if (now - it.born >= kLifetime || it.y < float(dimensionMinY() - 64)) {
-                sendToViewers(it, removePacket(it.id));
-                g_items.erase(g_items.begin() + i);
-                g_revision++;
-                continue;
-            }
-            // Resting items only need an occasional check (the block under them may be gone).
-            if (!it.onGround || g_tick % 5 == 0) physics(it);
-            if (g_tick % 5 == 0) updateViewers(it);
-            if (g_tick % 2 == 0 && tryPickup(it, now)) { g_items.erase(g_items.begin() + i); continue; }
-            i++;
+    if (g_items.empty()) return;
+    g_tick++;
+    for (size_t i = 0; i < g_items.size();) {
+        Item& it = g_items[i];
+        DimensionScope scope(it.dim);
+        if (int64_t(g_tick) - it.born >= kLifetimeTicks || it.y < float(dimensionMinY() - 64)) {
+            sendToViewers(it, removePacket(it.id));
+            g_items.erase(g_items.begin() + i);
+            g_revision++;
+            continue;
         }
-        if (g_tick % 20 == 0) mergeStacks();
+        // Resting items only need an occasional check (the block under them may be gone).
+        if (!it.onGround || g_tick % 5 == 0) physics(it);
+        if (g_tick % 5 == 0) updateViewers(it);
+        if (g_tick % 2 == 0 && tryPickup(it)) { g_items.erase(g_items.begin() + i); continue; }
+        i++;
     }
-    if (steps == 4) g_lastTick = now;
+    if (g_tick % 20 == 0) mergeStacks();
 }
 
 bool itemEntitiesMoving() {
@@ -292,7 +284,6 @@ Tag saveDroppedItems() {
     Tag list;
     list.type = 9;
     list.elemType = 10;
-    const auto now = Clock::now();
     for (const Item& it : g_items) {
         Tag t;
         t.type = 10;
@@ -303,7 +294,7 @@ Tag saveDroppedItems() {
         t.fields["Nbt"] = txt(7, it.stack.nbt);
         t.fields["x"] = real(it.x); t.fields["y"] = real(it.y); t.fields["z"] = real(it.z);
         t.fields["Dim"] = num(3, it.dim);
-        t.fields["AgeMs"] = num(4, chrono::duration_cast<chrono::milliseconds>(now - it.born).count());
+        t.fields["AgeMs"] = num(4, (int64_t(g_tick) - it.born) * 50);
         list.list.push_back(std::move(t));
     }
     return list;
@@ -322,7 +313,7 @@ void loadDroppedItems(const Tag& list) {
         DimensionScope scope(int(intOf(t, "Dim")));
         spawnDroppedItem(s, realOf(t, "x"), realOf(t, "y"), realOf(t, "z"), 0, 0, 0, 500);
         if (g_items.size() > before)
-            g_items.back().born -= chrono::milliseconds(max<int64_t>(0, min<int64_t>(intOf(t, "AgeMs"), 300000)));
+            g_items.back().born -= max<int64_t>(0, min<int64_t>(intOf(t, "AgeMs"), 300000)) / 50;
     }
 }
 

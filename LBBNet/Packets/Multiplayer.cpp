@@ -58,6 +58,7 @@ int64_t poseFlagsOf(const ClientState& s) {
     if (s.isSneaking)  f |= (int64_t)1 << kFlagSneaking;
     if (s.isSprinting) f |= (int64_t)1 << kFlagSprinting;
     if (s.vit.fireTicks > 0) f |= (int64_t)1 << kFlagOnFire;
+    for (const auto& e : s.effects) if (e.id == 14) f |= (int64_t)1 << 5;   // invisibility
     return f;
 }
 
@@ -164,6 +165,7 @@ void announcePlayerJoined(ClientState& joining) {
         sendJoinMessage(serverSocket, other.addr, other, joining.displayName);
         flushGamePackets(serverSocket, other.addr, other);
     });
+    cout << "[Join] " << joining.displayName << " joined the game\n";
     cout << "[Multiplayer] " << joining.displayName << " spawned (entity id "
          << joining.entityId << "), introduced to " << others << " other player(s)\n";
 }
@@ -182,6 +184,7 @@ void broadcastPlayerLeft(ClientState& leaving) {
         flushGamePackets(serverSocket, c.addr, c);
         notified++;
     });
+    cout << "[Leave] " << leaving.displayName << " left the game\n";
     cout << "[Multiplayer] " << leaving.displayName << " left, notified " << notified << " player(s)\n";
 }
 

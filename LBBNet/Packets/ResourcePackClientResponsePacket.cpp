@@ -1,3 +1,6 @@
+#include "../Server/Tick.h"
+#include "../Server/Experience.h"
+#include "../Server/AccessNet.h"
 #include "ResourcePackClientResponsePacket.h"
 #include "Multiplayer.h"
 #include "DataTypeHelper.h"
@@ -225,13 +228,17 @@ void sendSpawnSequencePhase2(int sock, sockaddr_in clientAddr, ClientState& stat
     sendCraftingData(sock, clientAddr, state);             // sendRecipes()
     sendEmptyTrimData(sock, clientAddr, state);            // sendArmourTrimData()
     sendUpdateAttributesSpeed(sock, clientAddr, state, 0.1f); // SendSpeed(0.1)
+    sendSetTime(sock, clientAddr, state, ticking::dayTime());   // the server's clock, not each client's own
+    if (!ticking::daylightCycle()) sendGameRulesChanged(sock, clientAddr, state, "dodaylightcycle", true, false);
     sendPlayerListAdd(sock, clientAddr, state);            // this player's own PlayerList entry
 
     // Stage (2): session.go Session.Spawn() -- SendHealth, SendExperience,
     // SendFood -- 3 DIFFERENT UpdateAttributes
     // sends, not repeats of the same one.
     sendUpdateAttributesHealth(sock, clientAddr, state, state.vit.health, state.vit.maxHealth, /*absorption*/0.0f);
-    sendUpdateAttributesExperience(sock, clientAddr, state, /*level*/0, /*progress*/0.0f);
+    experience::sanitize(state);
+    sendUpdateAttributesExperience(sock, clientAddr, state, state.xpLevel, experience::progress(state));
+    state.xpSentLevel = state.xpLevel; state.xpSentProgress = experience::progress(state);
     sendUpdateAttributesFood(sock, clientAddr, state, state.vit.food, state.vit.saturation, /*exhaustion*/0.0f);
     state.vit.sentHealth = state.vit.health; state.vit.sentFood = state.vit.food; state.vit.sentSaturation = state.vit.saturation;
     state.vit.graceTicks = 60;      // three seconds without damage after joining
@@ -270,6 +277,7 @@ void sendSpawnSequencePhase2(int sock, sockaddr_in clientAddr, ClientState& stat
     sendAvailableCommands(sock, clientAddr, state); // not part of the real join sequence, kept as a harmless extra
 
     announcePlayerJoined(state); // multiplayer: introduce this player to others (and vice versa); sets state.spawned = true
+    sendServerMessage(state);    // server-message= from server.properties
 
     // No chunk-send loop here anymore -- see streamChunksAround() in
     // Multiplayer.cpp, now called every PlayerAuthInput tick and capped

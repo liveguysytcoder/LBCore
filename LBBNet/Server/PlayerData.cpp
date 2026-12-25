@@ -1,3 +1,4 @@
+#include "Experience.h"
 #include "PlayerData.h"
 #include "FileUtil.h"
 #include "../Packets/GameMode.h"
@@ -129,6 +130,9 @@ void loadPlayerData(ClientState& s) {
     s.dimension = kOverworld;
     s.hasReturn = false;
     s.vit = ClientState::Vitals();
+    s.effects.clear();
+    s.absorption = 0;
+    s.effectsSynced = false;
     const string path = pathFor(s);
 
     vector<uint8_t> raw;
@@ -174,7 +178,25 @@ void loadPlayerData(ClientState& s) {
                 health = 20.0f; food = 20; saturation = 5.0f; wasDead = false;   // an older file
             }
 
+            int32_t xpLevel = 0, xpPoints = 0;
+            try { xpLevel = r.i32(); xpPoints = r.i32(); } catch (const exception&) { xpLevel = 0; xpPoints = 0; }   // an older file: no XP yet
+
+            vector<StatusEffect> active;
+            float absorption = 0;
+            try {
+                const int n = r.u8();
+                for (int i = 0; i < n; i++) {
+                    StatusEffect e;
+                    e.id = r.u8(); e.amp = r.u8(); e.ticks = r.i32(); e.particles = r.u8() != 0;
+                    if (e.id > 0 && e.id <= 37 && e.ticks != 0) active.push_back(e);
+                }
+                absorption = r.f32();
+            } catch (const exception&) { active.clear(); absorption = 0; }   // an older file
+
             // Everything decoded: only now touch the live state.
+            if (!wasDead) { s.effects = active; s.absorption = isfinite(absorption) && absorption > 0 ? absorption : 0; }
+            s.xpLevel = xpLevel; s.xpPoints = xpPoints;
+            experience::sanitize(s);
             if (gm::isValid(mode) && !getConfig().forceGamemode) s.gameMode = mode;
             s.selectedHotbarSlot = hotbar < 9 ? hotbar : 0;
             s.mainInventory = inv;
@@ -243,6 +265,13 @@ void savePlayerData(const ClientState& s) {
     w.u8(s.hasReturn ? 1 : 0);
     w.f32(s.returnX); w.f32(s.returnY); w.f32(s.returnZ);
     w.f32(s.vit.health); w.u8(uint8_t(s.vit.food)); w.f32(s.vit.saturation); w.u8(s.vit.dead ? 1 : 0);
+    w.i32(s.xpLevel); w.i32(s.xpPoints);          // experience (appended after health: older files simply end before it)
+    // Status effects (appended after experience).
+    w.u8(uint8_t(min<size_t>(s.effects.size(), 64)));
+    for (size_t i = 0; i < s.effects.size() && i < 64; i++) {
+        w.u8(uint8_t(s.effects[i].id)); w.u8(uint8_t(s.effects[i].amp)); w.i32(s.effects[i].ticks); w.u8(s.effects[i].particles);
+    }
+    w.f32(s.absorption);
 
     const string tmp = path + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");

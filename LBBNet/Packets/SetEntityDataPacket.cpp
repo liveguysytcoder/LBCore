@@ -26,6 +26,7 @@ void sendSetEntityData(int /*sock*/, sockaddr_in /*clientAddr*/, ClientState& st
     flags |= (1LL << 48);   // HAS_COLLISION
     flags |= (1LL << 49);   // HAS_GRAVITY
     if (state.isSneaking)  flags |= (1LL << 1);
+    for (const auto& e : state.effects) if (e.id == 14) flags |= (1LL << 5);   // invisibility
     if (state.isSprinting) flags |= (1LL << 3);
     if (state.vit.fireTicks > 0) flags |= (1LL << 0);   // OnFire
 

@@ -19,8 +19,13 @@ constexpr ActionInfo kActions[] = {
     {"use container",     "You can't use containers here."},
     {"change decoration", "You can't change decorations here."},
     {"damage decoration", "You can't damage decorations here."},
+    {"use tool",          "You can't use tools on blocks here."},
+    {"hurt mob",          "You can't hurt mobs here."},
+    {"use door or switch", "You can't use doors or switches here."},
 };
 static_assert(sizeof(kActions) / sizeof(kActions[0]) == size_t(Action::Count_), "one row per Action");
+static_assert(size_t(Action::Count_) <= sizeof(ClientState::protectionNoticeMs) / sizeof(int64_t),
+              "ClientState::protectionNoticeMs needs a slot per Action");
 
 // ---- add new right-clickable blocks here --------------------------------------------------------
 // Blocks that hold items. Matched by exact name (without "minecraft:").
@@ -57,7 +62,11 @@ bool enabled() { return getConfig().lobbyProtection; }
 
 bool appliesTo(const ClientState& s) { return enabled() && !s.isOperator; }
 
-bool allowed(const ClientState& s, Action) { return !appliesTo(s); }
+bool allowed(const ClientState& s, Action a) {
+    const int mobRule = getConfig().visitorsCanHurtMobs;
+    if (a == Action::HurtMob && mobRule >= 0) return s.isOperator || mobRule == 1;
+    return !appliesTo(s);
+}
 
 const char* actionName(Action a) { return info(a).name; }
 const char* denyMessage(Action a) { return info(a).message; }
@@ -76,7 +85,10 @@ Action actionForBlockUse(BlockUse use) {
 
 uint32_t enabledAbilities(const ClientState& s) {
     uint32_t a = gm::enabledAbilities(s.gameMode, s.isOperator);
-    if (appliesTo(s)) a &= ~(gm::kBuild | gm::kMine | gm::kAttackMobs);
+    if (appliesTo(s)) {
+        a &= ~(gm::kBuild | gm::kMine | gm::kDoors);
+        if (getConfig().visitorsCanHurtMobs != 1) a &= ~gm::kAttackMobs;   // the client sends no hits without it
+    }
     return a;
 }
 

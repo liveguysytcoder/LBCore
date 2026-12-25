@@ -40,6 +40,7 @@ constexpr uint32_t kArgValid    = 0x100000;
 constexpr uint32_t kArgSoftEnum = 0x4000000;
 constexpr uint32_t kTypeInt     = 1;
 constexpr uint32_t kTypeTarget  = 8;
+constexpr uint32_t kTypeString  = 56;
 
 struct SoftEnum { string name; vector<string> values; };
 }  // namespace
@@ -110,6 +111,7 @@ void sendAvailableCommands(int sock, sockaddr_in clientAddr, ClientState& state)
                 switch (p.type) {
                     case ParamType::Int:          type = kArgValid | kTypeInt; break;
                     case ParamType::Target:       type = kArgValid | kTypeTarget; break;
+                    case ParamType::Text:         type = kArgValid | kTypeString; break;
                     case ParamType::GameModeEnum: type = kArgValid | kArgSoftEnum | (uint32_t)modeIndex; break;
                     case ParamType::ItemEnum:     type = kArgValid | kArgSoftEnum | (uint32_t)itemIndex; break;
                 }

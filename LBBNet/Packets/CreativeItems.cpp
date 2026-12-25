@@ -22,6 +22,8 @@ const Menu& menu() {
     static const Menu m = [] {
         Menu built;
         const bool nbt = creativeNbtEnabled();
+        const char* setting = getenv("LB_CREATIVE_NBT");
+        const bool books = !setting || string(setting) != "0";
         size_t limit = kCreativeItemCount;
         if (const char* e = getenv("LB_CREATIVE_LIMIT")) { size_t n = (size_t)atoi(e); if (n < limit) limit = n; }
 
@@ -31,7 +33,7 @@ const Menu& menu() {
             const uint32_t sentGroup = (uint32_t)built.groups.size();
             for (uint32_t i = 0; i < grp.itemCount && built.entries.size() < limit; i++) {
                 const CreativeItemDef& it = kCreativeItems[grp.firstItem + i];
-                if (it.nbtLen > 0 && !nbt) continue;
+                if (it.nbtLen > 0 && !nbt && !(books && string(it.name) == "minecraft:enchanted_book")) continue;
                 built.entries.push_back({&it, g, sentGroup});
                 built.byName.emplace(it.name, &it); // first one wins
                 if (it.blockRuntimeId) built.byHash.emplace(it.blockRuntimeId, &it);

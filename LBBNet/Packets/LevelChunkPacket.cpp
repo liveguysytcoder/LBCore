@@ -194,7 +194,7 @@ uint32_t buildImportedPayload(vector<uint8_t>& out, int32_t chunkX, int32_t chun
     writeVarInt(out, 0); // Border blocks
     appendImportedBlockEntities(out, chunkX, chunkZ, [](int32_t x, int32_t y, int32_t z) {
         string n;
-        return blockEditAt(x, y, z, n);
+        return blockEditAt(x, y, z, n) || blockDataAt(currentDimension(), x, y, z);   // a saved entity replaces the map's
     });
     appendBlockData(out, currentDimension(), chunkX, chunkZ);
     return static_cast<uint32_t>(top - lowest + 1);
