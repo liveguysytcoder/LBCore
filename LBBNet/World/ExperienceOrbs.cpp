@@ -245,9 +245,9 @@ void spawn(int dimension, float x, float y, float z, int points) {
         left -= v;
         made++;
         if (g_orbs.size() >= kMaxOrbs) {          // too many: the XP joins an existing orb instead of being lost
-            Orb* near = nullptr; float best = 1e30f;
-            for (Orb& o : g_orbs) { const float d = fabsf(o.x - x) + fabsf(o.z - z) + (o.dim == dimension ? 0 : 1e6f); if (d < best) { best = d; near = &o; } }
-            if (near) near->value += v;
+            Orb* nearest = nullptr; float best = 1e30f;
+            for (Orb& o : g_orbs) { const float d = fabsf(o.x - x) + fabsf(o.z - z) + (o.dim == dimension ? 0 : 1e6f); if (d < best) { best = d; nearest = &o; } }
+            if (nearest) nearest->value += v;
             continue;
         }
         Orb o;

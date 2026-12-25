@@ -184,8 +184,11 @@ static void testBreakAndPlace() {
     applyBlockAction(p, 0, 52, 4, 50, 1);
     applyBlockAction(p, 2, 52, 4, 50, 1);
     CHECK(trueBlockAt(52, 4, 50) == "minecraft:air");
+    // The drop gets a random push and can slide out of reach of a player one block away: stand where it fell.
+    p.posX = 52.5f;
     run(2500);
     CHECK(countOf(p, "minecraft:cobblestone") == 1);
+    p.posX = 51.5f;
 
     // survival: bedrock of the terrain is unbreakable
     p.posY = 3 + 1.62f; applyBlockAction(p, 0, 51, 0, 50, 1); applyBlockAction(p, 2, 51, 0, 50, 1);

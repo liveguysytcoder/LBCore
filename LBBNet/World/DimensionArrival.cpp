@@ -11,11 +11,11 @@ void findNetherArrival(float fromX, float fromZ, float& x, float& feetY, float& 
     int32_t tx = int32_t(std::floor(fromX / 8.0f)), tz = int32_t(std::floor(fromZ / 8.0f));
 
     // A map with Nether builds: go to the part of it nearest to the matching spot, not into generated terrain.
-    std::vector<std::pair<int32_t, int32_t>> near;
-    importedNearestChunks(tx, tz, 1, near);
-    if (!near.empty() && (near[0].first != (tx >> 4) || near[0].second != (tz >> 4))) {
-        tx = near[0].first * 16 + 8;
-        tz = near[0].second * 16 + 8;
+    std::vector<std::pair<int32_t, int32_t>> columns;
+    importedNearestChunks(tx, tz, 1, columns);
+    if (!columns.empty() && (columns[0].first != (tx >> 4) || columns[0].second != (tz >> 4))) {
+        tx = columns[0].first * 16 + 8;
+        tz = columns[0].second * 16 + 8;
     }
 
     SpawnWorldView view;

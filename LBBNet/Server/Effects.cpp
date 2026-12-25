@@ -357,14 +357,14 @@ void splash(int dimension, float x, float y, float z, uint32_t aux, int64_t owne
         else if (d < 4.0f) players.push_back({&c, 1.0f - d / 4.0f});
     });
     for (auto& [c, k] : players) applyPotion(*c, owner, aux, k, k);
-    vector<pair<int64_t, float>> near;
+    vector<pair<int64_t, float>> inRange;
     for (const auto& [id, m] : mobs::all()) {
         if (m.dimension != dimension) continue;
         const float dx = m.x - x, dy = m.y + 0.9f - y, dz = m.z - z;
         const float d = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (d < 4.0f) near.push_back({id, 1.0f - d / 4.0f});
+        if (d < 4.0f) inRange.push_back({id, 1.0f - d / 4.0f});
     }
-    for (auto& [id, k] : near) potionOnMob(id, owner, aux, k, k);
+    for (auto& [id, k] : inRange) potionOnMob(id, owner, aux, k, k);
 }
 
 void cloud(int dimension, float x, float y, float z, uint32_t aux, int64_t ownerEntityId) {

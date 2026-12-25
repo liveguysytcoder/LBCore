@@ -131,9 +131,9 @@ int main() {
 
     // Unloaded: frozen.
     reset();
-    const int64_t far = make("zombie", 1000.5f, 1000.5f);
+    const int64_t farId = make("zombie", 1000.5f, 1000.5f);
     run(40);
-    CHECK(mobs::find(far) && mobs::find(far)->x == 1000.5f && mobs::find(far)->y == 4);
+    CHECK(mobs::find(farId) && mobs::find(farId)->x == 1000.5f && mobs::find(farId)->y == 4);
 
     // Peaceful removes hostiles and keeps animals.
     reset();

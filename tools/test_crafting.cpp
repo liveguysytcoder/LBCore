@@ -148,9 +148,9 @@ int main() {
         ClientState& p = fresh();
         for (int i = 0; i < 3; i++) put(p, i, item("cobblestone", 1));
         put(p, 4, item("stick", 1)); put(p, 7, item("stick", 1));
-        const Slot* small[4] = {&p.craftGrid[0], &p.craftGrid[1], &p.craftGrid[2], &p.craftGrid[3]};
+        const Slot* grid2x2[4] = {&p.craftGrid[0], &p.craftGrid[1], &p.craftGrid[2], &p.craftGrid[3]};
         vector<int> used;
-        CHECK(crafting::findRecipe(small, 2, 2, used) == nullptr);
+        CHECK(crafting::findRecipe(grid2x2, 2, 2, used) == nullptr);
         openTable(p);
         ClientState& q = fresh(); openTable(q);
         for (int i = 0; i < 3; i++) put(q, i, item("cobblestone", 1));

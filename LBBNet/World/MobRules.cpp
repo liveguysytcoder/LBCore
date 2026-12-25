@@ -121,10 +121,10 @@ int naturalSpawn(const SpawnWorld& world, const vector<PlayerSpot>& players,
             type = types[size_t(pick(rng, 0, int(types.size()) - 1))];
         }
         if (!canSpawnOn(world, type, x, y, z)) return false;
-        int near = 0;
+        int nearby = 0;
         for (const auto& [id, m] : all())
-            near += m.natural && m.dimension == rules.dimension && hypot(m.x - float(x), m.z - float(z)) < 32.0f;
-        if (near >= 8) return false;
+            nearby += m.natural && m.dimension == rules.dimension && hypot(m.x - float(x), m.z - float(z)) < 32.0f;
+        if (nearby >= 8) return false;
         const int64_t id = spawn(type, rules.dimension, float(x) + 0.5f, float(y) + 1.0f, float(z) + 0.5f,
                                  float(pick(rng, -180, 179)), rules.maxMobs);
         if (!id) return false;
@@ -149,10 +149,10 @@ int naturalSpawn(const SpawnWorld& world, const vector<PlayerSpot>& players,
 
 bool shouldDespawn(Mob& m, float nearest, bool held, int distance, mt19937& rng) {
     if (!m.natural || m.deadTicks > 0) return false;
-    const bool far = nearest < 0 || nearest > float(distance);
-    if (far || !held) {
+    const bool tooFar = nearest < 0 || nearest > float(distance);
+    if (tooFar || !held) {
         m.farTicks += 20;
-        return m.farTicks >= (far && held ? 100 : 600);
+        return m.farTicks >= (tooFar && held ? 100 : 600);
     }
     m.farTicks = 0;
     if (nearest <= 40.0f) { m.idleTicks = 0; return false; }

@@ -85,10 +85,10 @@ int explode(int dimension, float x, float y, float z, int64_t source) {
         if (amount > 0 && survival::hurtByMob(c, survival::Cause::Explosion, amount, "minecraft:creeper") > 0 && !c.vit.dead)
             survival::knockBackAlong(c, dx, dz, 0.8f * (1.0f - d / (kPower * 2)));
     });
-    vector<int64_t> near;
+    vector<int64_t> inRange;
     for (const auto& [id, m] : all())
-        if (id != source && m.dimension == dimension && hypot(hypot(m.x - x, m.y - y), m.z - z) < kPower * 2) near.push_back(id);
-    for (int64_t id : near) {
+        if (id != source && m.dimension == dimension && hypot(hypot(m.x - x, m.y - y), m.z - z) < kPower * 2) inRange.push_back(id);
+    for (int64_t id : inRange) {
         Mob& m = *find(id);
         const float d = hypot(hypot(m.x - x, m.y - y), m.z - z);
         attack(m, explosionDamage(d, kPower, exposureOf(world, x, y, z, m.x, m.y, m.z, sizeOf(m.type).height), 2), x, z, 0.5f);
